@@ -109,6 +109,28 @@ function saveSettings(fields) {
   flushSettings();
 }
 
+// Die Gesamtlautstaerke gilt fuer alle Songs und wird in diesem Browser gemerkt.
+const VOLUME_KEY = "karaoke.volume";
+
+function setVolume(percent, save = true) {
+  const value = Math.max(0, Math.min(100, Math.round(percent)));
+  engine.setVolume(value / 100);
+  $("volume").value = value;
+  $("volume-out").textContent = value > 0 ? `${value} %` : "stumm";
+  if (save) {
+    try { localStorage.setItem(VOLUME_KEY, String(value)); } catch { /* privater Modus */ }
+  }
+}
+
+function storedVolume() {
+  try {
+    const value = Number(localStorage.getItem(VOLUME_KEY));
+    return localStorage.getItem(VOLUME_KEY) !== null && Number.isFinite(value) ? value : 100;
+  } catch {
+    return 100;
+  }
+}
+
 function setVocals(percent, save = true) {
   engine.setGain("vocals", percent / 100);
   $("vocals").value = percent;
@@ -131,6 +153,7 @@ $("play").addEventListener("click", (event) => {
   if (event.detail > 1) return;
   engine.toggle();
 });
+$("volume").addEventListener("input", (e) => setVolume(Number(e.target.value)));
 $("vocals").addEventListener("input", (e) => setVocals(Number(e.target.value)));
 $("offset").addEventListener("input", (e) => setOffset(Number(e.target.value)));
 $("offset-reset").addEventListener("click", () => setOffset(0));
@@ -162,6 +185,8 @@ document.addEventListener("keydown", (event) => {
     if (!$("play").disabled) engine.toggle();
   }
   else if (event.key === "f" || event.key === "F") toggleFullscreen();
+  else if (event.target.tagName !== "INPUT" && event.key === "ArrowUp") { event.preventDefault(); setVolume(Number($("volume").value) + 5); }
+  else if (event.target.tagName !== "INPUT" && event.key === "ArrowDown") { event.preventDefault(); setVolume(Number($("volume").value) - 5); }
   else if (event.key === "ArrowLeft") { event.preventDefault(); engine.seek(engine.currentTime - 5); }
   else if (event.key === "ArrowRight") { event.preventDefault(); engine.seek(engine.currentTime + 5); }
 });
@@ -201,6 +226,7 @@ async function main() {
       instrumental: `/media/${songId}/instrumental.m4a`,
       vocals: `/media/${songId}/vocals.m4a`,
     });
+    setVolume(storedVolume(), false);
     setVocals(Math.round((song.vocals_volume || 0) * 100), false);
     setOffset(song.lyrics_offset || 0, false);
     $("seek").max = engine.duration;

@@ -15,12 +15,18 @@ export class AudioEngine {
     this._startedAt = 0;   // ctx.currentTime beim letzten Start
     this._generation = 0;  // unterscheidet "zu Ende gespielt" von "gestoppt"
     this._closed = false;   // nach destroy()
+    this._volume = 1;       // Gesamtlautstaerke 0..1 (Reglerstellung)
+    this.master = null;
   }
 
   /** tracks: { name: url }. onProgress(geladen, gesamt) wird je Spur gemeldet. */
   async load(tracks, onProgress) {
     const Context = window.AudioContext || window.webkitAudioContext;
     this.ctx = new Context();
+    // Gesamtlautstaerke: alle Spuren laufen ueber diesen einen Regler.
+    this.master = this.ctx.createGain();
+    this.master.connect(this.ctx.destination);
+    this.setVolume(this._volume);
     const names = Object.keys(tracks);
     let done = 0;
     await Promise.all(names.map(async (name) => {
@@ -29,7 +35,7 @@ export class AudioEngine {
       const data = await response.arrayBuffer();
       this.buffers[name] = await this.ctx.decodeAudioData(data);
       const gain = this.ctx.createGain();
-      gain.connect(this.ctx.destination);
+      gain.connect(this.master);
       this.gains[name] = gain;
       done += 1;
       if (onProgress) onProgress(done, names.length);
@@ -39,6 +45,15 @@ export class AudioEngine {
 
   setGain(name, value) {
     if (this.gains[name]) this.gains[name].gain.value = value;
+  }
+
+  /**
+   * Gesamtlautstaerke von 0 bis 1. Der Wert wird quadriert, weil das Gehoer Lautstaerke
+   * nicht linear wahrnimmt: So fuehlt sich die Mitte des Reglers wie "halb so laut" an.
+   */
+  setVolume(fraction) {
+    this._volume = Math.max(0, Math.min(1, fraction));
+    if (this.master) this.master.gain.value = this._volume * this._volume;
   }
 
   /** Aktuelle Position im Song in Sekunden. */

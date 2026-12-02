@@ -1,8 +1,8 @@
 """Attrappen fuer die drei Modell-Schritte.
 
 Genutzt von den Tests und vom Entwicklungsmodus KARAOKE_FAKE_PIPELINE=1, mit
-dem sich Upload, Job-Ablauf und Oberflaeche ohne Modelle ausprobieren lassen
-(z. B. unter Windows). Die Ergebnisse sind absichtlich Unsinn.
+dem sich Upload, Job-Ablauf und Oberflaeche ohne Modelle ausprobieren lassen.
+Die Ergebnisse sind absichtlich Unsinn.
 """
 
 from __future__ import annotations

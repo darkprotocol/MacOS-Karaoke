@@ -2,7 +2,7 @@
 # Karaoke: richtet alles im Projektordner ein und startet die App.
 #
 #   ./start.sh            einrichten (falls noetig) und im Vordergrund starten
-#   ./start.sh --daemon   im Hintergrund starten (laeuft nach Ende der SSH-Sitzung weiter)
+#   ./start.sh --daemon   im Hintergrund starten (das Terminal kann danach geschlossen werden)
 #   ./start.sh stop       Hintergrund-Instanz beenden
 #   ./start.sh open       im Hintergrund starten (falls noetig) und im Browser oeffnen
 #   ./start.sh desktop    Programm "Karaoke" auf dem Schreibtisch anlegen (macOS)
@@ -138,7 +138,7 @@ show_address() {
 
 start_daemon() {
   say_step "Starte im Hintergrund"
-  # nohup + eigene Ein-/Ausgabe: der Prozess ueberlebt das Ende der SSH-Sitzung.
+  # nohup + eigene Ein-/Ausgabe: der Prozess ueberlebt das Schliessen des Terminals.
   nohup "$PY" -m karaoke >> "$LOG_FILE" 2>&1 < /dev/null &
   echo $! > "$PID_FILE"
   local port

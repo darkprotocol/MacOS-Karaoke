@@ -32,6 +32,11 @@
       </div>
       <div class="row">
         <div class="slider">
+          <label for="volume" style="margin:0">Lautstärke</label>
+          <input id="volume" type="range" min="0" max="100" step="1" value="100">
+          <output id="volume-out">100 %</output>
+        </div>
+        <div class="slider">
           <label for="vocals" style="margin:0">Original-Gesang</label>
           <input id="vocals" type="range" min="0" max="100" step="1" value="0">
           <output id="vocals-out">aus</output>
@@ -43,7 +48,7 @@
           <button id="offset-reset" class="tiny ghost" type="button" title="Versatz zurücksetzen">↺</button>
         </div>
         <span class="spacer"></span>
-        <span class="muted small">Leertaste: Start/Pause · ←/→: 5 s springen · F: Vollbild</span>
+        <span class="muted small">Leertaste: Start/Pause · ←/→: 5 s springen · ↑/↓: Lautstärke · F: Vollbild</span>
       </div>
     </div>
   </div>

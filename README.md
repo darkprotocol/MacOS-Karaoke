@@ -5,13 +5,17 @@ entfernt den Gesang, erkennt den Text mit Zeitstempeln und zeigt ihn im Browser
 wortgenau synchron zur Instrumentalspur an. Alles läuft auf dem eigenen Mac: kein
 Docker, keine Cloud-Dienste.
 
-> **Stand: auf einem MacBook Air M3 mit 24 GB RAM geprüft** (2. Dezember 2026, macOS 27,
-> über SSH). Einrichtung, alle Modell-Schritte, GPU-Nutzung, Hintergrundbetrieb und Zugriff
-> sind dort gelaufen. Einzelheiten und offene Punkte stehen unter [Prüfstand](#prüfstand).
+> **Stand: auf einem MacBook Air M3 mit 24 GB RAM geprüft** (Dezember 2026, macOS 27).
+> Einrichtung, alle Modell-Schritte, GPU-Nutzung und Hintergrundbetrieb sind dort gelaufen.
+> Einzelheiten und offene Punkte stehen unter [Prüfstand](#prüfstand).
 
 ## Schnellstart auf dem Mac
 
+Im Terminal:
+
 ```bash
+curl -L https://github.com/darkprotocol/MacOS-Karaoke/archive/refs/heads/main.tar.gz | tar xz
+cd MacOS-Karaoke-main
 ./start.sh
 ```
 
@@ -36,7 +40,7 @@ Nichts außerhalb des Projektordners wird verändert. **Ordner löschen = alles 
 | Befehl | Wirkung |
 |---|---|
 | `./start.sh` | einrichten (falls nötig) und im Vordergrund starten, Browser öffnen |
-| `./start.sh --daemon` | im Hintergrund starten; läuft weiter, wenn die SSH-Sitzung endet |
+| `./start.sh --daemon` | im Hintergrund starten; das Terminal kann danach geschlossen werden |
 | `./start.sh stop` | Hintergrund-Instanz beenden |
 | `./start.sh open` | im Hintergrund starten (falls nötig) und im Browser öffnen |
 | `./start.sh desktop` | Programm „Karaoke“ auf dem Schreibtisch anlegen |
@@ -101,12 +105,14 @@ die Wörter beim Singen ein. Vor einem Einsatz nach längerer Pause läuft ein E
 
 | Bedienelement | Funktion |
 |---|---|
+| Lautstärke | Gesamtlautstärke der Wiedergabe (0 bis 100 %) |
 | Original-Gesang | mischt den isolierten Gesang dazu (0 bis 100 %) |
 | Text-Versatz | verschiebt den Text um bis zu ±2 s; positiv = Text später |
 | Vollbild | Knopf, Taste `F` oder Doppelklick auf den Text |
-| Tasten | Leertaste Start/Pause, `←`/`→` 5 s springen |
+| Tasten | Leertaste Start/Pause, `←`/`→` 5 s springen, `↑`/`↓` Lautstärke |
 
-Beide Regler werden pro Song gespeichert.
+Original-Gesang und Text-Versatz werden pro Song gespeichert. Die Lautstärke gilt für
+alle Songs und wird im Browser gemerkt.
 
 **Editor.** Wort anklicken, um Text, Start und Ende zu ändern. „Start = jetzt“ und
 „Ende = jetzt“ übernehmen die Abspielposition. Pro Zeile: um 0,1 s verschieben, an die
@@ -115,28 +121,12 @@ Wort teilen, Wörter einfügen und löschen. Unter „Neu verarbeiten“ kannst 
 einen Text einfügen, die Sprache ändern oder alles neu rechnen lassen. Vorhandene
 Zwischenergebnisse werden wiederverwendet: Nur den Text neu auszurichten dauert Sekunden.
 
-## Zugriff
+## Im Hintergrund und im Heimnetz
 
-**Standard:** nur auf dem Mac selbst unter <http://localhost:8080>.
-
-**Vom Windows-PC per SSH-Tunnel** (empfohlen, verschlüsselt, keine Änderung an der App):
-
-```powershell
-ssh -L 8080:localhost:8080 benutzer@ip-des-mac
-```
-
-Solange diese Verbindung offen ist, erreichst du die App am Windows-PC unter
-<http://localhost:8080>.
-
-**Im Heimnetz ohne Tunnel:** in `.env` den Wert `HOST=0.0.0.0` setzen und neu starten.
-Die App ist dann unter `http://<IP-des-Mac>:8080` für alle Geräte im Netz erreichbar.
-Sie hat keinen Passwortschutz, also nur im eigenen Heimnetz verwenden. macOS fragt beim
-ersten Start eventuell, ob eingehende Verbindungen erlaubt sind.
-
-## Betrieb über SSH
+**Im Hintergrund.** Ohne offenes Terminal läuft die App so:
 
 ```bash
-./start.sh --daemon     # startet mit nohup, überlebt das Ende der SSH-Sitzung
+./start.sh --daemon
 ./start.sh status
 ./start.sh logs
 ./start.sh stop
@@ -145,6 +135,13 @@ ersten Start eventuell, ob eingehende Verbindungen erlaubt sind.
 Während ein Song verarbeitet wird, hält die App den Mac mit dem macOS-eigenen
 `caffeinate` wach. Zwischen den Songs darf er schlafen; dann ist die App aber nicht
 erreichbar. Bei zugeklapptem Deckel ohne Netzteil schläft ein MacBook trotzdem.
+
+**Im Heimnetz.** Normalerweise ist die App nur auf dem Mac selbst unter
+<http://localhost:8080> erreichbar. Soll ein anderes Gerät im Heimnetz zugreifen, etwa
+ein Tablet oder Fernseher für die Textanzeige: in `.env` den Wert `HOST=0.0.0.0` setzen
+und neu starten. Die App ist dann unter `http://<IP-des-Mac>:8080` erreichbar. Sie hat
+keinen Passwortschutz, also nur im eigenen Heimnetz verwenden. macOS fragt beim ersten
+Start eventuell, ob eingehende Verbindungen erlaubt sind.
 
 ## Einstellungen
 
@@ -272,55 +269,30 @@ fixtures/demo_song/      Beispielsong als JSON
 
 Daten liegen in `data/karaoke.sqlite3` und `data/songs/<id>/`.
 
-## Entwicklung unter Windows
+## Entwicklung
 
-Die MLX-Pakete sind in `pyproject.toml` auf Apple Silicon beschränkt, alles andere läuft
-auch unter Windows. Dort wurde ohne uv gearbeitet, mit dem vorhandenen Python 3.12:
-
-```powershell
-py -3.12 -m venv .venv
-```
-
-```powershell
-.venv\Scripts\python -m pip install -U pip
-```
-
-```powershell
-.venv\Scripts\python -m pip install -e . --group dev
-```
-
-```powershell
-.venv\Scripts\python -m pytest
-```
-
-```powershell
-.venv\Scripts\python -m karaoke --open
+```bash
+./start.sh test             # alle Tests; die Modell-Schritte sind dabei durch Attrappen ersetzt
+./start.sh test -m slow     # nur der echte Demucs-Lauf (braucht die Modelle)
 ```
 
 Beim ersten Start legt die App den Beispielsong „Bruder Jakob“ an (Volkslied, Tonspuren
-synthetisch erzeugt). Damit lässt sich der Player ohne Modelle ansehen. Neue Uploads
-scheitern unter Windows im Schritt „Text erkennen“, weil es MLX dort nicht gibt.
+synthetisch erzeugt). Damit lässt sich der Player ohne eigenen Song ansehen.
 
-Um Upload, Fortschrittsanzeige und Editor trotzdem durchzuspielen, gibt es Attrappen für
-die Modell-Schritte (der Text ist dann erfunden):
+Um Upload, Fortschrittsanzeige und Editor ohne Rechenzeit durchzuspielen, gibt es
+Attrappen für alle Modell-Schritte (der Text ist dann erfunden). Sie laufen neben der
+echten App auf einem eigenen Port und mit eigenem Datenordner:
 
-```powershell
-$env:KARAOKE_FAKE_PIPELINE = "1"; .venv\Scripts\python -m karaoke --open
+```bash
+KARAOKE_FAKE_PIPELINE=1 PORT=8081 DATA_DIR=data-fake .venv/bin/python -m karaoke --open
 ```
 
-Der echte Demucs-Test lädt beim ersten Mal die Gewichte (0,3 GB):
-
-```powershell
-.venv\Scripts\python -m karaoke.setup_models
-```
-
-```powershell
-.venv\Scripts\python -m pytest -m slow
-```
+Die MLX-Pakete sind in `pyproject.toml` auf Apple Silicon beschränkt. Tests und
+Attrappen laufen deshalb auch auf anderen Systemen.
 
 ## Prüfstand
 
-### Auf dem Mac ausgeführt (MacBook Air M3, 24 GB, macOS 27, über SSH)
+### Auf dem Mac ausgeführt (MacBook Air M3, 24 GB, macOS 27)
 
 | Punkt | Ergebnis |
 |---|---|
@@ -328,16 +300,16 @@ Der echte Demucs-Test lädt beim ersten Mal die Gewichte (0,3 GB):
 | Nichts außerhalb des Projektordners | bestätigt: kein `~/.cache`, `~/.local`, `~/.config`; nur übliche macOS-Systemaktivität |
 | ffmpeg | arm64-Binärdatei aus `imageio-ffmpeg`, MP3 lesen und AAC schreiben funktioniert |
 | Modell-Downloads | nach `models/`, mit Fortschritt; danach startet die App im Offline-Modus |
-| GPU in der SSH-Sitzung | torch: `mps` verfügbar und rechnet; MLX: `Device(gpu, 0)` |
+| GPU | torch: `mps` verfügbar und rechnet; MLX: `Device(gpu, 0)` |
 | Demucs `htdemucs_ft` | läuft auf `mps` |
 | mlx-whisper | Wort-Zeitstempel und automatische Spracherkennung funktionieren |
 | Qwen über mlx-lm | `Qwen3.5-9B-8bit` lädt in 4,8 s, Denkmodus aus, gültiges JSON, Spitze 10,0 GB, nach dem Entladen 0 GB |
-| Hintergrundbetrieb | `--daemon` läuft nach Ende der SSH-Sitzung weiter (Elternprozess 1), nutzt weiter die GPU |
+| Hintergrundbetrieb | `--daemon` läuft unabhängig vom startenden Terminal weiter (Elternprozess 1) und nutzt weiter die GPU |
 | `caffeinate` | läuft genau während der Verarbeitung, danach nicht mehr |
-| Zugriff | SSH-Tunnel vom Windows-PC und `HOST=0.0.0.0` im Heimnetz funktionieren; mit `127.0.0.1` ist die App von außen nicht erreichbar |
-| Tests | alle 93 Tests der Erstfassung auf dem Mac bestanden, der echte Demucs-Test auf `mps` |
+| Zugriff | mit `HOST=0.0.0.0` von einem anderen Gerät im Heimnetz erreichbar; mit `127.0.0.1` nicht |
+| Tests | alle 124 Tests bestanden, der echte Demucs-Test auf `mps` |
 | YouTube-Link | frei lizenziertes Video (10:35 min) über die App geladen und verarbeitet; yt-dlp und deno liegen im Projektordner, nichts außerhalb |
-| Player | durch den Tunnel mit einem echten Song: Ton laden, Wortfärbung, Einzähler |
+| Player und Editor | in Chromium mit echten Songs und dem Beispielsong: Wortfärbung, Einzähler, Pause, Doppelklick, Lautstärke, Gesang-Regler, Text-Versatz, Bearbeiten und Speichern |
 | Programm auf dem Schreibtisch | über LaunchServices gestartet (wie Doppelklick): Server startet und läuft weiter, erneuter Start lässt ihn unangetastet, Programm schließt sich nach `./start.sh stop` |
 
 ### Gemessene Zeiten
@@ -369,29 +341,22 @@ Ein Video von 10:35 min per YouTube-Link: Herunterladen 2 s, Umwandeln 1 s, Gesa
 - uv meldet auf einem Mac ohne Xcode-Werkzeuge „Failed to patch the install name“ für
   Python. Das betrifft nur das Bauen nativer Erweiterungen; hier werden nur fertige Pakete
   installiert, alle Schritte laufen.
-- Auf dem Mac gibt es ohne Xcode-Werkzeuge kein `git`. Das Projekt wird deshalb per
-  `tar` über SSH kopiert, der Ordner auf dem Mac ist kein Git-Repository.
+- Auf einem Mac ohne Xcode-Werkzeuge gibt es kein `git`. Der Schnellstart lädt das
+  Projekt deshalb als Archiv statt mit `git clone`.
 
 ### Noch nicht geprüft
 
 - Das Schreibtisch-Programm per echtem Doppelklick im Finder sowie „Beenden“ über Dock
-  oder ⌘Q. Geprüft wurde der Start über `open` aus der SSH-Sitzung.
+  oder ⌘Q. Geprüft wurde der Start über den Befehl `open` im Terminal.
 - `mlx-community/Qwen3.8-27B-4bit`: nie geladen, auf 24 GB zu groß.
-- **Vollbild** und die Wiedergabe in Safari direkt am Mac. Der Player wurde nur im
-  Vorschaufenster unter Windows bedient, dort lässt sich Vollbild nicht auslösen.
+- **Vollbild** und die Wiedergabe in Safari. Der Player wurde in Chromium geprüft; dort
+  ließ sich Vollbild im automatisierten Test nicht auslösen.
 - Erkennungsqualität über viele Songs und andere Sprachen. Gelaufen sind ein englischer
   Song und eine deutsche Sprachprobe.
 - Verhalten bei zugeklapptem Deckel und über Nacht. Nach einem Neustart des Mac startet
   die App nicht von selbst; `./start.sh --daemon` muss erneut aufgerufen werden.
 - Stücke über rund 10 Minuten (Speicherbedarf von Demucs auf `mps`); bis 10:35 min lief es.
 - YouTube-Links mit Altersbeschränkung, Anmeldepflicht oder regionaler Sperre.
-
-### Auf Windows geprüft (Entwicklung)
-
-- 123 Tests (die neueren für YouTube-Links und die Zeilenteilung liefen nur hier), mit
-  Demucs auf der CPU.
-- Frontend im Browser: Upload mit Schrittanzeige (mit Attrappen), Player, Editor,
-  Neuverarbeitung mit eigenem Text.
 
 ## Bekannte Grenzen
 
