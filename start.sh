@@ -4,6 +4,8 @@
 #   ./start.sh            einrichten (falls noetig) und im Vordergrund starten
 #   ./start.sh --daemon   im Hintergrund starten (laeuft nach Ende der SSH-Sitzung weiter)
 #   ./start.sh stop       Hintergrund-Instanz beenden
+#   ./start.sh open       im Hintergrund starten (falls noetig) und im Browser oeffnen
+#   ./start.sh desktop    Programm "Karaoke" auf dem Schreibtisch anlegen (macOS)
 #   ./start.sh status     laeuft die App?
 #   ./start.sh logs       Protokoll der Hintergrund-Instanz mitlesen
 #   ./start.sh setup      nur einrichten (uv, Python, Pakete, Modelle), nicht starten
@@ -131,6 +133,93 @@ show_address() {
   fi
 }
 
+start_daemon() {
+  say_step "Starte im Hintergrund"
+  # nohup + eigene Ein-/Ausgabe: der Prozess ueberlebt das Ende der SSH-Sitzung.
+  nohup "$PY" -m karaoke >> "$LOG_FILE" 2>&1 < /dev/null &
+  echo $! > "$PID_FILE"
+  local port
+  port="$(env_value PORT 8080)"
+  for _ in $(seq 1 60); do
+    if curl -fs "http://127.0.0.1:$port/api/status" >/dev/null 2>&1; then
+      echo "Die App laeuft (PID $(cat "$PID_FILE")). Protokoll: data/logs/server.log"
+      show_address
+      return 0
+    fi
+    is_running || break
+    sleep 1
+  done
+  echo "Die App ist nicht gestartet. Letzte Zeilen aus dem Protokoll:" >&2
+  tail -n 30 "$LOG_FILE" >&2 || true
+  return 1
+}
+
+# Legt "Karaoke.app" auf dem Schreibtisch an.
+#
+# Die App ist ein kleines AppleScript-Programm, das geoeffnet bleibt, solange der
+# Server laeuft: Doppelklick startet Karaoke und oeffnet den Browser, ein weiterer
+# Klick oeffnet den Browser erneut, "Beenden" stoppt den Server.
+#
+# Warum kein Startskript, das sich gleich wieder beendet? macOS rechnet alle Prozesse
+# dem Programm zu, das sie gestartet hat, und beendet sie zusammen mit ihm.
+#
+# Die App liegt als Einziges ausserhalb des Projektordners und zeigt auf diesen
+# Ordner. Beim Aufraeumen muss sie von Hand geloescht werden.
+make_desktop_app() {
+  [ "$(uname -s)" = "Darwin" ] || fail "Das Programmsymbol gibt es nur unter macOS."
+  command -v osacompile >/dev/null 2>&1 || fail "osacompile wurde nicht gefunden."
+  local app="$HOME/Desktop/Karaoke.app" source="$ROOT/data/tmp/karaoke-launcher.applescript" escaped
+  # Fuer AppleScript maskieren: erst Backslash, dann Anfuehrungszeichen
+  escaped="${ROOT//\\/\\\\}"
+  escaped="${escaped//\"/\\\"}"
+  cat > "$source" <<APPLESCRIPT
+property projectDir : "$escaped"
+
+on shellCommand(action)
+	return quoted form of (projectDir & "/start.sh") & " " & action & " >> " & quoted form of (projectDir & "/data/logs/launcher.log") & " 2>&1"
+end shellCommand
+
+on openKaraoke()
+	try
+		do shell script shellCommand("open")
+	on error
+		display alert "Karaoke konnte nicht starten" message "Einzelheiten stehen in " & projectDir & "/data/logs/launcher.log"
+	end try
+end openKaraoke
+
+on run
+	openKaraoke()
+end run
+
+on reopen
+	openKaraoke()
+end reopen
+
+on idle
+	-- Wurde der Server anderswo beendet, schliesst sich auch dieses Programm.
+	try
+		do shell script quoted form of (projectDir & "/start.sh") & " running"
+	on error
+		quit
+	end try
+	return 20
+end idle
+
+on quit
+	try
+		do shell script shellCommand("stop")
+	end try
+	continue quit
+end quit
+APPLESCRIPT
+  rm -rf "$app"
+  osacompile -s -o "$app" "$source"
+  rm -f "$source"
+  echo "Angelegt: $app"
+  echo "Doppelklick startet Karaoke und oeffnet http://localhost:$(env_value PORT 8080)."
+  echo "Solange das Symbol im Dock steht, laeuft Karaoke. Beenden stoppt es."
+}
+
 command="${1:-start}"
 case "$command" in
   start)
@@ -147,23 +236,27 @@ case "$command" in
   --daemon|daemon)
     is_running && fail "Die App laeuft bereits (PID $(cat "$PID_FILE"))."
     setup
-    say_step "Starte im Hintergrund"
-    # nohup + eigene Ein-/Ausgabe: der Prozess ueberlebt das Ende der SSH-Sitzung.
-    nohup "$PY" -m karaoke >> "$LOG_FILE" 2>&1 < /dev/null &
-    echo $! > "$PID_FILE"
-    port="$(env_value PORT 8080)"
-    for _ in $(seq 1 60); do
-      if curl -fs "http://127.0.0.1:$port/api/status" >/dev/null 2>&1; then
-        echo "Die App laeuft (PID $(cat "$PID_FILE")). Protokoll: data/logs/server.log"
-        show_address
-        exit 0
-      fi
-      is_running || break
-      sleep 1
-    done
-    echo "Die App ist nicht gestartet. Letzte Zeilen aus dem Protokoll:" >&2
-    tail -n 30 "$LOG_FILE" >&2 || true
-    exit 1
+    start_daemon
+    ;;
+
+  open)
+    # Starten, falls noetig, und im Browser oeffnen (nutzt auch das Schreibtisch-Symbol).
+    if ! is_running; then
+      setup
+      start_daemon
+    fi
+    if [ -z "${KARAOKE_NO_BROWSER:-}" ]; then
+      open "http://localhost:$(env_value PORT 8080)"
+    fi
+    ;;
+
+  running)
+    # Intern fuer das Schreibtisch-Symbol: Rueckgabewert 0, wenn der Server laeuft.
+    is_running
+    ;;
+
+  desktop)
+    make_desktop_app
     ;;
 
   stop)
@@ -211,7 +304,7 @@ case "$command" in
     ;;
 
   -h|--help|help)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     ;;
 
   *)

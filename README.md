@@ -38,11 +38,35 @@ Nichts außerhalb des Projektordners wird verändert. **Ordner löschen = alles 
 | `./start.sh` | einrichten (falls nötig) und im Vordergrund starten, Browser öffnen |
 | `./start.sh --daemon` | im Hintergrund starten; läuft weiter, wenn die SSH-Sitzung endet |
 | `./start.sh stop` | Hintergrund-Instanz beenden |
+| `./start.sh open` | im Hintergrund starten (falls nötig) und im Browser öffnen |
+| `./start.sh desktop` | Programm „Karaoke“ auf dem Schreibtisch anlegen |
 | `./start.sh status` | läuft die App? |
 | `./start.sh logs` | Protokoll mitlesen (`data/logs/server.log`) |
 | `./start.sh setup` | nur einrichten, nicht starten |
 | `./start.sh check` | Prüfliste für den Mac ausführen (GPU, Modelle, Zeiten) |
 | `./start.sh test` | Tests ausführen |
+
+### Start per Doppelklick
+
+```bash
+./start.sh desktop
+```
+
+legt das Programm **Karaoke** auf dem Schreibtisch an. Ein Doppelklick startet den Server
+(falls er nicht läuft) und öffnet die App im Browser.
+
+- Solange das Symbol im Dock steht, läuft Karaoke. Ein Klick darauf öffnet den Browser erneut.
+- „Beenden“ (Rechtsklick im Dock oder ⌘Q) stoppt auch den Server.
+- Wird der Server anderswo gestoppt (`./start.sh stop`), schließt sich das Programm selbst.
+
+Das Programm ist ein kleines AppleScript, erzeugt mit dem macOS-eigenen `osacompile`. Es
+bleibt absichtlich geöffnet: macOS beendet sonst alles, was ein Programm gestartet hat,
+kurz nach dessen Ende. Es liegt als Einziges außerhalb des Projektordners und zeigt auf
+dessen Pfad. Wer den Projektordner verschiebt, ruft `./start.sh desktop` erneut auf; beim
+Aufräumen muss `Karaoke.app` vom Schreibtisch von Hand gelöscht werden.
+
+Den allerersten Start mit den großen Downloads besser im Terminal ausführen (`./start.sh`),
+dort sieht man den Fortschritt.
 
 ## Bedienung
 
@@ -294,6 +318,7 @@ Der echte Demucs-Test lädt beim ersten Mal die Gewichte (0,3 GB):
 | Zugriff | SSH-Tunnel vom Windows-PC und `HOST=0.0.0.0` im Heimnetz funktionieren; mit `127.0.0.1` ist die App von außen nicht erreichbar |
 | Tests | alle 93 Tests auf dem Mac bestanden, der echte Demucs-Test auf `mps` |
 | Player | durch den Tunnel mit einem echten Song: Ton laden, Wortfärbung, Einzähler |
+| Programm auf dem Schreibtisch | über LaunchServices gestartet (wie Doppelklick): Server startet und läuft weiter, erneuter Start lässt ihn unangetastet, Programm schließt sich nach `./start.sh stop` |
 
 ### Gemessene Zeiten
 
@@ -326,6 +351,8 @@ Nur den Text neu aufbereiten (ohne Stimmtrennung und Whisper): 28 s.
 
 ### Noch nicht geprüft
 
+- Das Schreibtisch-Programm per echtem Doppelklick im Finder sowie „Beenden“ über Dock
+  oder ⌘Q. Geprüft wurde der Start über `open` aus der SSH-Sitzung.
 - `mlx-community/Qwen3.8-27B-4bit`: nie geladen, auf 24 GB zu groß.
 - **Vollbild** und die Wiedergabe in Safari direkt am Mac. Der Player wurde nur im
   Vorschaufenster unter Windows bedient, dort lässt sich Vollbild nicht auslösen.
@@ -355,4 +382,5 @@ Nur den Text neu aufbereiten (ohne Stimmtrennung und Whisper): 28 s.
 ```bash
 ./start.sh stop
 cd .. && rm -rf karaoke
+rm -rf ~/Desktop/Karaoke.app   # nur falls mit ./start.sh desktop angelegt
 ```
