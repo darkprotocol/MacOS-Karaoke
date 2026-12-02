@@ -1,0 +1,19 @@
+# Einheitlich LF im Repository und im Arbeitsverzeichnis, auch unter Windows.
+* text=auto eol=lf
+
+# Shell-Skripte muessen LF haben, sonst scheitert der Start auf macOS.
+*.sh text eol=lf
+
+*.py text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+
+*.wav binary
+*.mp3 binary
+*.m4a binary
+*.flac binary
+*.png binary

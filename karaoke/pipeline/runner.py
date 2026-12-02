@@ -1,0 +1,218 @@
+"""Ablauf der fuenf Schritte fuer einen Song.
+
+Dateien im Song-Ordner (data/songs/<id>/):
+    source.<ext>      hochgeladene Originaldatei
+    instrumental.m4a  Instrumentalspur fuer den Player
+    vocals.m4a        isolierter Gesang (zum Dazumischen)
+    transcript.json   rohe Whisper-Woerter mit Zeitstempeln
+    lyrics.json       Endergebnis: Zeilen > Woerter > Start/Ende
+    work/             Zwischendateien, werden am Ende geloescht
+
+Schritte, deren Ergebnis schon vorliegt, werden uebersprungen. So kostet
+"nur den Text neu ausrichten" keine erneute Stimmtrennung.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from ..alignment import align_lyrics, parse_lyrics_text
+from ..llm_merge import correct_and_split, fallback_lines
+from ..lyrics import Word, lines_to_document
+from .ffmpeg import convert_to_wav, encode_m4a, to_mono_16k, wav_duration
+from .interfaces import PipelineDeps, Transcript
+
+log = logging.getLogger(__name__)
+
+STEP_DEFS: list[tuple[str, str]] = [
+    ("convert", "Umwandeln"),
+    ("separate", "Gesang trennen"),
+    ("transcribe", "Text erkennen"),
+    ("lyrics", "Text aufbereiten"),
+    ("save", "Speichern"),
+]
+
+INSTRUMENTAL_FILE = "instrumental.m4a"
+VOCALS_FILE = "vocals.m4a"
+TRANSCRIPT_FILE = "transcript.json"
+LYRICS_FILE = "lyrics.json"
+
+
+def new_steps() -> list[dict[str, Any]]:
+    return [
+        {"key": key, "label": label, "status": "pending", "progress": None, "seconds": None, "detail": ""}
+        for key, label in STEP_DEFS
+    ]
+
+
+class StepReporter(Protocol):
+    def start(self, key: str) -> None: ...
+    def progress(self, key: str, fraction: float) -> None: ...
+    def finish(self, key: str, detail: str = "", skipped: bool = False) -> None: ...
+
+
+@dataclass
+class PipelineResult:
+    language: str | None
+    duration: float | None
+    lyrics: dict[str, Any]
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def find_source(song_dir: Path, song: dict[str, Any]) -> Path:
+    name = song.get("source_file") or ""
+    if name and (song_dir / name).is_file():
+        return song_dir / name
+    candidates = sorted(song_dir.glob("source.*"))
+    if not candidates:
+        raise FileNotFoundError("Die hochgeladene Originaldatei fehlt.")
+    return candidates[0]
+
+
+def load_transcript(path: Path, requested: str | None) -> Transcript | None:
+    """Liefert ein gespeichertes Transkript, wenn es zur gewuenschten Sprache passt."""
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if (data.get("language_requested") or None) != requested:
+            return None
+        words = [Word(text=w["text"], start=float(w["start"]), end=float(w["end"])) for w in data["words"]]
+        return Transcript(language=data.get("language"), words=words)
+    except (ValueError, KeyError, TypeError):
+        log.warning("Transkript %s ist unlesbar und wird neu erzeugt.", path)
+        return None
+
+
+def run_pipeline(
+    song: dict[str, Any],
+    song_dir: Path,
+    deps: PipelineDeps,
+    reporter: StepReporter,
+    llm_enabled: bool = True,
+) -> PipelineResult:
+    work = song_dir / "work"
+    instrumental = song_dir / INSTRUMENTAL_FILE
+    vocals = song_dir / VOCALS_FILE
+    transcript_path = song_dir / TRANSCRIPT_FILE
+    requested = song.get("language_requested") or None
+    duration = song.get("duration")
+
+    try:
+        # ---- 1 + 2: Umwandeln und Gesang trennen ---------------------------
+        if instrumental.is_file() and vocals.is_file():
+            reporter.finish("convert", "bereits vorhanden", skipped=True)
+            reporter.finish("separate", "bereits vorhanden", skipped=True)
+        else:
+            reporter.start("convert")
+            source_wav = work / "source.wav"
+            convert_to_wav(find_source(song_dir, song), source_wav)
+            duration = wav_duration(source_wav)
+            reporter.finish("convert", f"{duration:.0f} s Audio")
+
+            reporter.start("separate")
+            info = deps.separator().separate(
+                source_wav,
+                work / "vocals.wav",
+                work / "instrumental.wav",
+                lambda fraction: reporter.progress("separate", fraction),
+            )
+            # erst in Zwischendateien kodieren, dann umbenennen: so gelten halbfertige
+            # Dateien nach einem Abbruch nie als "bereits vorhanden"
+            encode_m4a(work / "vocals.wav", work / VOCALS_FILE)
+            encode_m4a(work / "instrumental.wav", work / INSTRUMENTAL_FILE)
+            os.replace(work / VOCALS_FILE, vocals)
+            os.replace(work / INSTRUMENTAL_FILE, instrumental)
+            detail = f"Gerät: {info.device}"
+            if info.note:
+                detail += f" ({info.note})"
+            reporter.finish("separate", detail)
+
+        # ---- 3: Text erkennen ---------------------------------------------
+        transcript = load_transcript(transcript_path, requested)
+        if transcript is not None:
+            reporter.finish("transcribe", "bereits vorhanden", skipped=True)
+        else:
+            reporter.start("transcribe")
+            mono = work / "vocals16k.wav"
+            vocals_wav = work / "vocals.wav"
+            to_mono_16k(vocals_wav if vocals_wav.is_file() else vocals, mono)
+            transcript = deps.transcriber().transcribe(mono, requested)
+            write_json_atomic(transcript_path, {
+                "language_requested": requested,
+                "language": transcript.language,
+                "words": [w.to_dict() for w in transcript.words],
+            })
+            reporter.finish(
+                "transcribe", f"{len(transcript.words)} Wörter, Sprache: {transcript.language or '?'}"
+            )
+        language = requested or transcript.language
+        words = transcript.words
+
+        # ---- 4: Text aufbereiten ------------------------------------------
+        reporter.start("lyrics")
+        user_lyrics = (song.get("user_lyrics") or "").strip()
+        lyric_lines = parse_lyrics_text(user_lyrics) if user_lyrics else []
+        if not words:
+            doc = lines_to_document([], language, "empty")
+            detail = "Kein Gesang erkannt, der Song hat keinen Text."
+        elif lyric_lines:
+            # Der eingefuegte Text ist massgeblich, das LLM wird dafuer nicht gebraucht.
+            aligned = align_lyrics(lyric_lines, words, duration)
+            doc = lines_to_document(
+                aligned.lines, language, "user_lyrics",
+                {"alignment": {"matched": aligned.matched, "total": aligned.total}},
+            )
+            detail = f"Eigener Text ausgerichtet, {aligned.ratio:.0%} der Wörter direkt gefunden"
+            if aligned.ratio < 0.3:
+                detail += ". Der Text passt kaum zur Aufnahme, bitte prüfen."
+        else:
+            doc, detail = _lyrics_from_whisper(words, language, deps, reporter, llm_enabled)
+        reporter.finish("lyrics", detail)
+
+        # ---- 5: Speichern -------------------------------------------------
+        reporter.start("save")
+        write_json_atomic(song_dir / LYRICS_FILE, doc)
+        reporter.finish("save", f"{len(doc['lines'])} Zeilen")
+        return PipelineResult(language=language, duration=duration, lyrics=doc)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _lyrics_from_whisper(
+    words: list[Word],
+    language: str | None,
+    deps: PipelineDeps,
+    reporter: StepReporter,
+    llm_enabled: bool,
+) -> tuple[dict[str, Any], str]:
+    if deps.llm is None or not llm_enabled:
+        lines = fallback_lines(words)
+        return lines_to_document(lines, language, "whisper"), "Ohne LLM: Text unkorrigiert"
+    try:
+        with deps.llm() as llm:
+            merged = correct_and_split(
+                words, llm, language, lambda fraction: reporter.progress("lyrics", fraction)
+            )
+    except Exception as exc:  # Modell fehlt, laedt nicht, zu wenig Speicher ...
+        log.exception("LLM-Schritt fehlgeschlagen, nutze den unkorrigierten Text.")
+        lines = fallback_lines(words)
+        doc = lines_to_document(lines, language, "whisper", {"llm_error": str(exc)[:300]})
+        return doc, f"LLM nicht nutzbar, Text unkorrigiert: {str(exc)[:160]}"
+    stats = merged.stats
+    doc = lines_to_document(merged.lines, language, "whisper+llm", {"llm": stats.to_dict()})
+    detail = f"{stats.corrections} Korrekturen, {len(merged.lines)} Zeilen"
+    if stats.chunks_failed:
+        detail += f"; {stats.chunks_failed} von {stats.chunks} Abschnitten unkorrigiert (ungültige Antwort)"
+    return doc, detail

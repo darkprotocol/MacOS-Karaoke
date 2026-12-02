@@ -1,0 +1,199 @@
+"""Hintergrund-Verarbeitung: ein einziger Worker-Thread, also immer nur ein Song
+gleichzeitig. Die Warteschlange liegt in SQLite und uebersteht einen Neustart."""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from .config import Settings
+from .db import Database
+from .pipeline.interfaces import PipelineDeps
+from .pipeline.runner import LYRICS_FILE, new_steps, run_pipeline
+
+log = logging.getLogger(__name__)
+
+CAFFEINATE = "/usr/bin/caffeinate"
+
+
+@contextmanager
+def keep_awake() -> Iterator[None]:
+    """Verhindert auf macOS den Ruhezustand, solange ein Song verarbeitet wird.
+
+    caffeinate gehoert zu macOS. `-w` beendet es automatisch, falls dieser
+    Prozess verschwindet. Auf anderen Systemen passiert nichts.
+    """
+    process = None
+    if sys.platform == "darwin" and os.path.exists(CAFFEINATE):
+        try:
+            process = subprocess.Popen([CAFFEINATE, "-i", "-s", "-w", str(os.getpid())])
+        except OSError:
+            log.warning("caffeinate konnte nicht gestartet werden.", exc_info=True)
+    try:
+        yield
+    finally:
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def real_deps(settings: Settings) -> PipelineDeps:
+    """Die echten Modell-Schritte. Importiert die schweren Pakete erst bei Benutzung."""
+    from .pipeline.llm import MlxQwenLLM
+    from .pipeline.separate import DemucsSeparator
+    from .pipeline.transcribe import MlxWhisperTranscriber
+
+    def model_ref(repo_id: str) -> str:
+        local = settings.model_dir(repo_id)
+        return str(local) if (local / "config.json").is_file() else repo_id
+
+    return PipelineDeps(
+        separator=lambda: DemucsSeparator(settings.demucs_model, settings.demucs_device),
+        transcriber=lambda: MlxWhisperTranscriber(model_ref(settings.whisper_model)),
+        llm=(lambda: MlxQwenLLM(model_ref(settings.llm_model))) if settings.llm_enabled else None,
+    )
+
+
+class DbReporter:
+    """Schreibt Status, Fortschritt und Dauer jedes Schritts in die Job-Zeile."""
+
+    WRITE_INTERVAL = 0.4
+
+    def __init__(self, db: Database, job: dict[str, Any]):
+        self.db = db
+        self.job_id = job["id"]
+        self.steps = job["steps"] or new_steps()
+        self._started: dict[str, float] = {}
+        self._last_write = 0.0
+
+    def _step(self, key: str) -> dict[str, Any]:
+        return next(step for step in self.steps if step["key"] == key)
+
+    def _write(self, current: str | None) -> None:
+        self.db.update_job(self.job_id, steps=self.steps, current_step=current)
+        self._last_write = time.monotonic()
+
+    def start(self, key: str) -> None:
+        self._started[key] = time.perf_counter()
+        self._step(key).update(status="running", progress=None, detail="")
+        self._write(key)
+
+    def progress(self, key: str, fraction: float) -> None:
+        self._step(key)["progress"] = round(max(0.0, min(1.0, fraction)), 3)
+        if time.monotonic() - self._last_write >= self.WRITE_INTERVAL:
+            self._write(key)
+
+    def finish(self, key: str, detail: str = "", skipped: bool = False) -> None:
+        step = self._step(key)
+        started = self._started.pop(key, None)
+        step.update(
+            status="skipped" if skipped else "done",
+            progress=1.0,
+            detail=detail,
+            seconds=None if started is None else round(time.perf_counter() - started, 2),
+        )
+        self._write(key)
+
+    def fail(self, message: str) -> None:
+        for step in self.steps:
+            if step["status"] == "running":
+                started = self._started.pop(step["key"], None)
+                step.update(
+                    status="error",
+                    detail=message,
+                    seconds=None if started is None else round(time.perf_counter() - started, 2),
+                )
+        self._write(None)
+
+
+class JobWorker:
+    def __init__(self, db: Database, settings: Settings, deps: PipelineDeps):
+        self.db = db
+        self.settings = settings
+        self.deps = deps
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.current_song_id: str | None = None
+
+    # -------------------------------------------------------------- Steuerung
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._loop, name="karaoke-worker", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 10.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+            self._thread = None
+
+    def enqueue(self, song_id: str) -> dict[str, Any]:
+        job = self.db.create_job(song_id, new_steps())
+        self.db.update_song(song_id, status="queued")
+        self._wake.set()
+        return job
+
+    def song_dir(self, song_id: str) -> Path:
+        return self.settings.songs_dir / song_id
+
+    # ------------------------------------------------------------------ Lauf
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            job = None
+            try:
+                job = self.db.claim_next_job()
+            except Exception:
+                log.exception("Warteschlange konnte nicht gelesen werden.")
+            if job is None:
+                self._wake.wait(1.0)
+                self._wake.clear()
+                continue
+            self.process(job)
+
+    def process(self, job: dict[str, Any]) -> None:
+        """Verarbeitet genau einen Job (synchron; in Tests auch direkt aufrufbar)."""
+        song = self.db.get_song(job["song_id"])
+        if song is None:
+            self.db.update_job(job["id"], status="error", error="Song wurde gelöscht.", finished_at=time.time())
+            return
+        reporter = DbReporter(self.db, job)
+        self.current_song_id = song["id"]
+        self.db.update_song(song["id"], status="processing")
+        log.info("Starte Verarbeitung von %s (%s)", song["id"], song["title"])
+        started = time.perf_counter()
+        try:
+            with keep_awake():
+                result = run_pipeline(
+                    song, self.song_dir(song["id"]), self.deps, reporter, self.settings.llm_enabled
+                )
+            self.db.update_song(
+                song["id"], status="done", language=result.language, duration=result.duration
+            )
+            self.db.update_job(job["id"], status="done", current_step=None, finished_at=time.time())
+            log.info("Fertig: %s in %.1f s", song["id"], time.perf_counter() - started)
+        except Exception as exc:
+            log.exception("Verarbeitung von %s fehlgeschlagen", song["id"])
+            message = f"{type(exc).__name__}: {exc}"[:500]
+            reporter.fail(message)
+            self.db.update_job(job["id"], status="error", error=message, finished_at=time.time())
+            if self.db.get_song(song["id"]) is not None:
+                # Gab es schon ein frueheres Ergebnis, bleibt der Song spielbar.
+                has_result = (self.song_dir(song["id"]) / LYRICS_FILE).is_file()
+                self.db.update_song(song["id"], status="done" if has_result else "error")
+        finally:
+            self.current_song_id = None

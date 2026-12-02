@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# Karaoke: richtet alles im Projektordner ein und startet die App.
+#
+#   ./start.sh            einrichten (falls noetig) und im Vordergrund starten
+#   ./start.sh --daemon   im Hintergrund starten (laeuft nach Ende der SSH-Sitzung weiter)
+#   ./start.sh stop       Hintergrund-Instanz beenden
+#   ./start.sh status     laeuft die App?
+#   ./start.sh logs       Protokoll der Hintergrund-Instanz mitlesen
+#   ./start.sh setup      nur einrichten (uv, Python, Pakete, Modelle), nicht starten
+#   ./start.sh check      Pruefliste fuer den Mac ausfuehren (GPU, Modelle, Zeiten)
+#   ./start.sh test       Tests ausfuehren
+#
+# Nichts ausserhalb dieses Ordners wird veraendert:
+#   .tools/   uv, Python und Download-Caches
+#   .venv/    Python-Pakete
+#   models/   Modelle
+#   data/     Songs, Datenbank, Protokolle
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+TOOLS="$ROOT/.tools"
+VENV="$ROOT/.venv"
+UV="$TOOLS/uv"
+PY="$VENV/bin/python"
+UV_VERSION="${UV_VERSION:-0.13.12}"
+PID_FILE="$ROOT/data/server.pid"
+LOG_FILE="$ROOT/data/logs/server.log"
+
+# --- alles im Projektordner halten -------------------------------------------
+export UV_CACHE_DIR="$TOOLS/uv-cache"
+export UV_PYTHON_INSTALL_DIR="$TOOLS/python"
+export UV_PYTHON_BIN_DIR="$TOOLS/bin"
+export UV_PYTHON_INSTALL_BIN=0
+export UV_PROJECT_ENVIRONMENT="$VENV"
+export UV_MANAGED_PYTHON=1
+export UV_NO_CONFIG=1
+export HF_HOME="$ROOT/models/hf-cache"
+export TORCH_HOME="$ROOT/models/torch"
+export XDG_CACHE_HOME="$TOOLS/cache"
+export HF_HUB_DISABLE_TELEMETRY=1
+export PYTORCH_ENABLE_MPS_FALLBACK=1
+export PYTHONUNBUFFERED=1
+mkdir -p "$ROOT/data/tmp" "$ROOT/data/logs"
+export TMPDIR="$ROOT/data/tmp"
+
+say_step() { printf '\n==> %s\n' "$1"; }
+fail() { printf 'Fehler: %s\n' "$1" >&2; exit 1; }
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$@" | awk '{print $1}'
+  else sha256sum "$@" | awk '{print $1}'
+  fi
+}
+
+# Liest einen Wert aus .env (nur fuer die Anzeige der Adresse; die App liest .env selbst).
+env_value() {
+  local key="$1" default="$2" value=""
+  if [ -f "$ROOT/.env" ]; then
+    value="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$key[[:space:]]*=" "$ROOT/.env" | tail -n 1 \
+      | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/^[\"']//; s/[\"'][[:space:]]*$//; s/[[:space:]]*$//" || true)"
+  fi
+  printf '%s' "${value:-$default}"
+}
+
+ensure_uv() {
+  [ -x "$UV" ] && return 0
+  local target
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64)   target="aarch64-apple-darwin" ;;
+    Darwin-x86_64)  target="x86_64-apple-darwin" ;;
+    Linux-x86_64)   target="x86_64-unknown-linux-gnu" ;;
+    Linux-aarch64)  target="aarch64-unknown-linux-gnu" ;;
+    *) fail "Nicht unterstuetztes System: $(uname -s) $(uname -m)" ;;
+  esac
+  local url="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$target.tar.gz"
+  say_step "Lade uv $UV_VERSION nach .tools/"
+  mkdir -p "$TOOLS"
+  curl -fL --progress-bar "$url" -o "$TOOLS/uv.tar.gz" || fail "uv konnte nicht geladen werden ($url)."
+  local expected actual
+  expected="$(curl -fsSL "$url.sha256" | awk '{print $1}')" || fail "Pruefsumme von uv nicht abrufbar."
+  actual="$(sha256_of "$TOOLS/uv.tar.gz")"
+  if [ "$expected" != "$actual" ]; then
+    rm -f "$TOOLS/uv.tar.gz"
+    fail "Pruefsumme von uv stimmt nicht (erwartet $expected, erhalten $actual)."
+  fi
+  tar -xzf "$TOOLS/uv.tar.gz" -C "$TOOLS" --strip-components=1
+  rm -f "$TOOLS/uv.tar.gz"
+  [ -x "$UV" ] || fail "uv wurde nicht korrekt entpackt."
+}
+
+sync_env() {
+  # uv sync nur ausfuehren, wenn sich die Abhaengigkeiten geaendert haben.
+  # So startet die App spaeter auch ohne Internet.
+  local stamp="$VENV/.karaoke-sync" want
+  want="$(cat pyproject.toml .python-version | sha256_of)"
+  if [ -x "$PY" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$want" ]; then
+    return 0
+  fi
+  say_step "Installiere Python und Pakete nach .venv/ (beim ersten Mal einige Minuten)"
+  "$UV" sync
+  printf '%s' "$want" > "$stamp"
+}
+
+setup() {
+  if [ "$(uname -s)-$(uname -m)" != "Darwin-arm64" ]; then
+    echo "Hinweis: Dies ist kein Mac mit Apple Silicon. Whisper und Qwen (MLX) laufen hier nicht."
+  fi
+  ensure_uv
+  sync_env
+  say_step "Pruefe Modelle in models/"
+  "$PY" -m karaoke.setup_models
+}
+
+is_running() {
+  [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
+}
+
+show_address() {
+  local port host
+  port="$(env_value PORT 8080)"
+  host="$(env_value HOST 127.0.0.1)"
+  echo "Adresse auf diesem Mac:  http://localhost:$port"
+  if [ -n "${SSH_CONNECTION:-}" ]; then
+    echo "Vom anderen Rechner aus: ssh -L $port:localhost:$port <benutzer>@<mac>  und dann http://localhost:$port"
+  fi
+  if [ "$host" = "0.0.0.0" ]; then
+    echo "Im Heimnetz erreichbar unter http://<IP-des-Mac>:$port (HOST=0.0.0.0, ohne Passwortschutz)."
+  fi
+}
+
+command="${1:-start}"
+case "$command" in
+  start)
+    is_running && fail "Die App laeuft bereits im Hintergrund (PID $(cat "$PID_FILE")). Beenden mit ./start.sh stop"
+    setup
+    show_address
+    if [ -n "${SSH_CONNECTION:-}" ]; then
+      echo "SSH-Sitzung erkannt: Der Browser wird nicht geoeffnet. Fuer Dauerbetrieb: ./start.sh --daemon"
+      exec "$PY" -m karaoke
+    fi
+    exec "$PY" -m karaoke --open
+    ;;
+
+  --daemon|daemon)
+    is_running && fail "Die App laeuft bereits (PID $(cat "$PID_FILE"))."
+    setup
+    say_step "Starte im Hintergrund"
+    # nohup + eigene Ein-/Ausgabe: der Prozess ueberlebt das Ende der SSH-Sitzung.
+    nohup "$PY" -m karaoke >> "$LOG_FILE" 2>&1 < /dev/null &
+    echo $! > "$PID_FILE"
+    port="$(env_value PORT 8080)"
+    for _ in $(seq 1 60); do
+      if curl -fs "http://127.0.0.1:$port/api/status" >/dev/null 2>&1; then
+        echo "Die App laeuft (PID $(cat "$PID_FILE")). Protokoll: data/logs/server.log"
+        show_address
+        exit 0
+      fi
+      is_running || break
+      sleep 1
+    done
+    echo "Die App ist nicht gestartet. Letzte Zeilen aus dem Protokoll:" >&2
+    tail -n 30 "$LOG_FILE" >&2 || true
+    exit 1
+    ;;
+
+  stop)
+    if is_running; then
+      pid="$(cat "$PID_FILE")"
+      kill "$pid"
+      for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+      kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
+      echo "Beendet (PID $pid)."
+    else
+      echo "Die App laeuft nicht im Hintergrund."
+    fi
+    rm -f "$PID_FILE"
+    ;;
+
+  status)
+    if is_running; then
+      echo "Die App laeuft im Hintergrund (PID $(cat "$PID_FILE"))."
+      show_address
+    else
+      echo "Die App laeuft nicht im Hintergrund."
+    fi
+    ;;
+
+  logs)
+    exec tail -n 100 -f "$LOG_FILE"
+    ;;
+
+  setup)
+    setup
+    echo "Einrichtung abgeschlossen. Start mit ./start.sh"
+    ;;
+
+  check)
+    setup
+    shift
+    exec "$PY" scripts/mac_check.py "$@"
+    ;;
+
+  test)
+    ensure_uv
+    sync_env
+    shift
+    exec "$PY" -m pytest "$@"
+    ;;
+
+  -h|--help|help)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+
+  *)
+    fail "Unbekannter Befehl: $command (Hilfe: ./start.sh --help)"
+    ;;
+esac

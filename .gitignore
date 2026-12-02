@@ -1,0 +1,16 @@
+# Alles, was start.sh oder die App zur Laufzeit erzeugt
+.tools/
+.venv/
+models/
+data/
+.env
+
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.DS_Store
+
+# lokale Entwicklungs-Hilfen
+.claude/
+data-fake/
