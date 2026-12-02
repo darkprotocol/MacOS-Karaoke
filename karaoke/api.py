@@ -54,6 +54,14 @@ class UrlRequest(BaseModel):
     lyrics: str = Field(default="", max_length=50_000)
 
 
+class ClientLog(BaseModel):
+    """Meldung der Oberflaeche fuer die Fehlersuche (landet nur im lokalen Protokoll)."""
+
+    source: str = Field(max_length=20, pattern="^[a-z]+$")
+    event: str = Field(max_length=40)
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
 class ReprocessRequest(BaseModel):
     # lyrics     = nur den Text neu aufbereiten (Whisper-Ergebnis wiederverwenden)
     # transcribe = Text neu erkennen (z. B. andere Sprache), Stimmtrennung behalten
@@ -153,6 +161,13 @@ def create_app(
             "url_download": deps.downloader is not None,
             "max_download_minutes": settings.max_download_minutes,
         }
+
+    @app.post("/api/log", status_code=204)
+    def client_log(entry: ClientLog) -> None:
+        details = json.dumps(entry.data, ensure_ascii=False, default=str)[:600]
+        # Zeilenumbrueche entfernen, damit eine Meldung genau eine Protokollzeile bleibt
+        event = " ".join(entry.event.split())
+        log.info("Meldung von %s: %s %s", entry.source, event, " ".join(details.split()))
 
     @app.get("/api/songs")
     def list_songs() -> list[dict[str, Any]]:

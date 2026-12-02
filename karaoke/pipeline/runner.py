@@ -25,6 +25,7 @@ from typing import Any, Callable, Protocol
 from ..alignment import align_lyrics, parse_lyrics_text
 from ..llm_merge import correct_and_split, fallback_lines
 from ..lyrics import Word, lines_to_document
+from ..timing import snap_words_to_voice, voiced_frames_from_wav
 from .ffmpeg import convert_to_wav, encode_m4a, to_mono_16k, wav_duration
 from .interfaces import PipelineDeps, Transcript
 
@@ -177,14 +178,21 @@ def run_pipeline(
                 "language": transcript.language,
                 "words": [w.to_dict() for w in transcript.words],
             })
-            reporter.finish(
-                "transcribe", f"{len(transcript.words)} Wörter, Sprache: {transcript.language or '?'}"
-            )
+            detail = f"{len(transcript.words)} Wörter, Sprache: {transcript.language or '?'}"
+            if transcript.note:
+                detail += f"; {transcript.note}"
+            reporter.finish("transcribe", detail)
         language = requested or transcript.language
         words = transcript.words
 
         # ---- 4: Text aufbereiten ------------------------------------------
         reporter.start("lyrics")
+        # Wortzeiten an den hoerbaren Gesang ruecken (Whisper schlaegt Pausen gern
+        # dem naechsten Wort zu). transcript.json bleibt dabei das rohe Ergebnis.
+        voiced = _voiced_frames(work, vocals)
+        snapped = 0
+        if voiced is not None:
+            words, snapped = snap_words_to_voice(words, voiced)
         user_lyrics = (song.get("user_lyrics") or "").strip()
         lyric_lines = parse_lyrics_text(user_lyrics) if user_lyrics else []
         if not words:
@@ -193,8 +201,17 @@ def run_pipeline(
         elif lyric_lines:
             # Der eingefuegte Text ist massgeblich, das LLM wird dafuer nicht gebraucht.
             aligned = align_lyrics(lyric_lines, words, duration)
+            aligned_lines = aligned.lines
+            if voiced is not None:
+                # auch geschaetzte Woerter (ohne Whisper-Treffer) an den Gesang ruecken
+                flat, extra = snap_words_to_voice([w for line in aligned_lines for w in line], voiced)
+                snapped += extra
+                aligned_lines, cursor = [], 0
+                for line in aligned.lines:
+                    aligned_lines.append(flat[cursor:cursor + len(line)])
+                    cursor += len(line)
             doc = lines_to_document(
-                aligned.lines, language, "user_lyrics",
+                aligned_lines, language, "user_lyrics",
                 {"alignment": {"matched": aligned.matched, "total": aligned.total}},
             )
             detail = f"Eigener Text ausgerichtet, {aligned.ratio:.0%} der Wörter direkt gefunden"
@@ -202,6 +219,9 @@ def run_pipeline(
                 detail += ". Der Text passt kaum zur Aufnahme, bitte prüfen."
         else:
             doc, detail = _lyrics_from_whisper(words, language, deps, reporter, llm_enabled)
+        if snapped:
+            detail += f"; {snapped} Wortzeiten an den Gesang angepasst"
+            doc["timing_snapped"] = snapped
         reporter.finish("lyrics", detail)
 
         # ---- 5: Speichern -------------------------------------------------
@@ -211,6 +231,18 @@ def run_pipeline(
         return PipelineResult(language=language, duration=duration, lyrics=doc)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _voiced_frames(work: Path, vocals_m4a: Path):
+    """Wo wird in der Gesangsspur gesungen? None, wenn sich das nicht ermitteln laesst."""
+    try:
+        mono = work / "vocals16k.wav"
+        if not mono.is_file():
+            to_mono_16k(vocals_m4a, mono)
+        return voiced_frames_from_wav(mono)
+    except Exception:
+        log.warning("Gesangsspur konnte nicht ausgewertet werden, Wortzeiten bleiben unveraendert.", exc_info=True)
+        return None
 
 
 def _lyrics_from_whisper(

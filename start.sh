@@ -128,9 +128,6 @@ show_address() {
   port="$(env_value PORT 8080)"
   host="$(env_value HOST 127.0.0.1)"
   echo "Adresse auf diesem Mac:  http://localhost:$port"
-  if [ -n "${SSH_CONNECTION:-}" ]; then
-    echo "Vom anderen Rechner aus: ssh -L $port:localhost:$port <benutzer>@<mac>  und dann http://localhost:$port"
-  fi
   if [ "$host" = "0.0.0.0" ]; then
     echo "Im Heimnetz erreichbar unter http://<IP-des-Mac>:$port (HOST=0.0.0.0, ohne Passwortschutz)."
   fi
@@ -229,10 +226,6 @@ case "$command" in
     is_running && fail "Die App laeuft bereits im Hintergrund (PID $(cat "$PID_FILE")). Beenden mit ./start.sh stop"
     setup
     show_address
-    if [ -n "${SSH_CONNECTION:-}" ]; then
-      echo "SSH-Sitzung erkannt: Der Browser wird nicht geoeffnet. Fuer Dauerbetrieb: ./start.sh --daemon"
-      exec "$PY" -m karaoke
-    fi
     exec "$PY" -m karaoke --open
     ;;
 

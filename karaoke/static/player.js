@@ -65,9 +65,51 @@ function updateCountdown(t, index) {
   }
 }
 
+// ------------------------------------------------- Aussetzer protokollieren
+// Bleibt die Anzeige stehen, obwohl die Musik laeuft, landet eine Zeile mit den
+// Messwerten im Protokoll der App (data/logs/server.log). Das dient nur der Fehlersuche.
+const watch = { frameWall: 0, moveWall: 0, lastT: -1, sent: 0, lastSent: 0 };
+
+function reportStall(event, extra) {
+  const wall = performance.now();
+  if (watch.sent >= 40 || wall - watch.lastSent < 3000) return;
+  watch.sent += 1;
+  watch.lastSent = wall;
+  const data = { ...extra, ...engine.diagnostics(), line: shownIndex, visible: !document.hidden };
+  console.warn("Karaoke:", event, data);
+  api("/api/log", { method: "POST", json: { source: "player", event, data } }).catch(() => {});
+}
+
+function watchForStalls(t) {
+  const wall = performance.now();
+  if (!engine.playing || document.hidden) {
+    watch.frameWall = wall; watch.moveWall = wall; watch.lastT = t;
+    return;
+  }
+  // 1. Der Browser hat lange kein Bild geliefert (frameWall setzt nur renderLoop).
+  //    Die Anzeige wird dann vom Zeitgeber in startRenderFallback weitergefuehrt.
+  if (watch.frameWall && wall - watch.frameWall > 700) {
+    reportStall("Bildpause", { ms: Math.round(wall - watch.frameWall) });
+    watch.frameWall = wall;
+  }
+  // 2. Bilder kommen, aber die Songzeit laeuft nicht weiter.
+  if (Math.abs(t - watch.lastT) > 0.02) {
+    watch.lastT = t;
+    watch.moveWall = wall;
+  } else if (wall - watch.moveWall > 700) {
+    reportStall("Zeit steht", { ms: Math.round(wall - watch.moveWall) });
+    watch.moveWall = wall;
+  }
+}
+
+let lastRenderWall = 0;
+
+/** Bringt die Anzeige auf den Stand der aktuellen Songzeit. */
 function render() {
+  lastRenderWall = performance.now();
   const audioTime = engine.currentTime;
   const t = engine.heardTime - lyricsOffset;
+  watchForStalls(t);
 
   const index = lineIndexAt(t);
   if (index !== shownIndex) showLine(index);
@@ -92,7 +134,23 @@ function render() {
   if (!seeking) $("seek").value = audioTime;
   $("time").textContent = `${formatTime(audioTime)} / ${formatTime(engine.duration)}`;
   $("play").textContent = engine.playing ? "❚❚" : "▶";
-  requestAnimationFrame(render);
+}
+
+/** Normalfall: einmal pro Bild des Browsers. */
+function renderLoop() {
+  watch.frameWall = performance.now();
+  render();
+  requestAnimationFrame(renderLoop);
+}
+
+/**
+ * Rueckfall: Liefert der Browser zeitweise keine Bilder (das kommt vor, wenn er das
+ * Fenster fuer verdeckt haelt), aktualisiert ein Zeitgeber die Anzeige trotzdem.
+ */
+function startRenderFallback() {
+  setInterval(() => {
+    if (performance.now() - lastRenderWall > 250) render();
+  }, 100);
 }
 
 // ------------------------------------------------------------- Bedienung
@@ -232,10 +290,18 @@ async function main() {
     $("seek").max = engine.duration;
     $("seek").disabled = false;
     $("play").disabled = false;
+    // Mit ?t=Sekunden in der Adresse beginnt der Song an dieser Stelle (pausiert).
+    const startAt = Number(new URLSearchParams(location.search).get("t"));
+    if (startAt > 0) engine.seek(startAt);
     $("message").textContent = lines.length ? "" : "Für diesen Song gibt es keinen Text.";
     engine.onended = wake;
+    api("/api/log", {
+      method: "POST",
+      json: { source: "player", event: "geladen", data: { browser: navigator.userAgent, song: songId } },
+    }).catch(() => {});
     wake();
-    requestAnimationFrame(render);
+    requestAnimationFrame(renderLoop);
+    startRenderFallback();
   } catch (error) {
     $("message").textContent = error.message;
     $("message").classList.add("error-text");

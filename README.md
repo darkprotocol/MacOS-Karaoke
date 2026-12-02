@@ -5,6 +5,10 @@ entfernt den Gesang, erkennt den Text mit Zeitstempeln und zeigt ihn im Browser
 wortgenau synchron zur Instrumentalspur an. Alles läuft auf dem eigenen Mac: kein
 Docker, keine Cloud-Dienste.
 
+![Player: der Text läuft wortgenau mit, gesungene Wörter sind eingefärbt](docs/screenshots/player.png)
+
+![Startseite: Upload per Datei oder YouTube-Link, Verarbeitung in Schritten, Bibliothek](docs/screenshots/startseite.png)
+
 > **Stand: auf einem MacBook Air M3 mit 24 GB RAM geprüft** (Dezember 2026, macOS 27).
 > Einrichtung, alle Modell-Schritte, GPU-Nutzung und Hintergrundbetrieb sind dort gelaufen.
 > Einzelheiten und offene Punkte stehen unter [Prüfstand](#prüfstand).
@@ -175,7 +179,7 @@ kann man das 27B-Modell in `.env` eintragen; es wurde hier **nicht** ausgeführt
 | 0. Herunterladen (nur bei Link) | yt-dlp, JavaScript-Laufzeit aus dem Paket `deno` | Tonspur als `source.webm` oder `source.m4a` |
 | 1. Umwandeln | ffmpeg (aus dem Paket `imageio-ffmpeg`) | WAV, 44,1 kHz, Stereo |
 | 2. Gesang trennen | Demucs `htdemucs_ft` auf `mps`, sonst CPU | `vocals.m4a`, `instrumental.m4a` |
-| 3. Text erkennen | mlx-whisper, `word_timestamps=True` | `transcript.json` |
+| 3. Text erkennen | mlx-whisper, `word_timestamps=True`, nur in den gesungenen Abschnitten | `transcript.json` |
 | 4. Text aufbereiten | Qwen über mlx-lm im selben Prozess, oder Alignment des eigenen Textes | Zeilen |
 | 5. Speichern | | `lyrics.json` |
 
@@ -209,6 +213,25 @@ Whisper-Wörter abgebildet. Gleiche Wörter übernehmen den Zeitstempel direkt, 
 Stellen teilen sich die Zeitspanne der Fehlerkennung, fehlende Wörter werden zwischen
 den Nachbarn eingepasst. Wo Whisper wenig erkannt hat, ist das Ergebnis nur eine
 Schätzung; dafür gibt es den Editor.
+
+**Damit die Anzeige nicht hängt.** Bleibt der Text beim Singen stehen, liegt das fast immer
+an den Zeitstempeln und nicht am Player. Dagegen arbeitet die Pipeline an mehreren Stellen:
+
+- Aus der isolierten Gesangsspur wird ermittelt, wo überhaupt gesungen wird. Whisper
+  bekommt nur diese Abschnitte. In langen stillen Passagen verliert es sonst den Faden
+  und gibt später Dutzende Wörter auf einmal aus.
+- Bleibt danach mehr als 15 % des Gesangs ohne Wort, läuft ein zweiter Durchlauf mit
+  anderen Einstellungen. Es zählt das Ergebnis mit weniger Lücken.
+- Wortschwälle von mehr als 7 Wörtern pro Sekunde werden entfernt; so schnell singt niemand.
+- Whisper schlägt die Stille vor einem Einsatz gern dem ersten Wort zu. Start und Ende
+  jedes Wortes werden deshalb an den hörbaren Gesang herangerückt.
+- Beim Ausrichten eines eingefügten Textes wird kein Wort über eine Pause gestreckt, und
+  versprengte Wörter einer Zeile rücken zu den übrigen.
+
+Der Player selbst überbrückt Aussetzer des Browsers: Steht die Uhr der Tonausgabe kurz
+still oder liefert der Browser keine Bilder, läuft die Anzeige über die Systemuhr weiter.
+Solche Aussetzer werden mit Messwerten in `data/logs/server.log` vermerkt (Zeilen mit
+„Meldung von player“).
 
 **Sprache.** Whisper erkennt die Sprache nur aus 30 Sekunden. Weil viele Songs ein langes
 Intro haben, wählt die App dafür den Ausschnitt der Gesangsspur mit der meisten Energie.
@@ -250,6 +273,7 @@ karaoke/
   alignment.py           eigener Text -> Whisper-Zeitstempel
   llm_merge.py           Prompt, JSON-Prüfung, Zusammenführen
   lyrics.py              Datenmodell, Zeilenbildung ohne LLM
+  timing.py              Wortzeiten an der Gesangsspur ausrichten
   setup_models.py        Modell-Downloads
   demo.py                Beispielsong (Text und synthetische Tonspuren)
   pipeline/
@@ -307,7 +331,8 @@ Attrappen laufen deshalb auch auf anderen Systemen.
 | Hintergrundbetrieb | `--daemon` läuft unabhängig vom startenden Terminal weiter (Elternprozess 1) und nutzt weiter die GPU |
 | `caffeinate` | läuft genau während der Verarbeitung, danach nicht mehr |
 | Zugriff | mit `HOST=0.0.0.0` von einem anderen Gerät im Heimnetz erreichbar; mit `127.0.0.1` nicht |
-| Tests | alle 124 Tests bestanden, der echte Demucs-Test auf `mps` |
+| Tests | alle 146 Tests bestanden, der echte Demucs-Test auf `mps` |
+| Zeitstempel | an sieben Songs nachgemessen: kein Wort beginnt mehr in der Stille vor dem Einsatz; bei einem Song mit Aussetzern sank der Gesang ohne zugeordnetes Wort von 43 s auf 4 s, bei einem Song mit eingefügtem Text das längste Wort von 32 s auf 1,7 s |
 | YouTube-Link | frei lizenziertes Video (10:35 min) über die App geladen und verarbeitet; yt-dlp und deno liegen im Projektordner, nichts außerhalb |
 | Player und Editor | in Chromium mit echten Songs und dem Beispielsong: Wortfärbung, Einzähler, Pause, Doppelklick, Lautstärke, Gesang-Regler, Text-Versatz, Bearbeiten und Speichern |
 | Programm auf dem Schreibtisch | über LaunchServices gestartet (wie Doppelklick): Server startet und läuft weiter, erneuter Start lässt ihn unangetastet, Programm schließt sich nach `./start.sh stop` |
@@ -351,8 +376,9 @@ Ein Video von 10:35 min per YouTube-Link: Herunterladen 2 s, Umwandeln 1 s, Gesa
 - `mlx-community/Qwen3.8-27B-4bit`: nie geladen, auf 24 GB zu groß.
 - **Vollbild** und die Wiedergabe in Safari. Der Player wurde in Chromium geprüft; dort
   ließ sich Vollbild im automatisierten Test nicht auslösen.
-- Erkennungsqualität über viele Songs und andere Sprachen. Gelaufen sind ein englischer
-  Song und eine deutsche Sprachprobe.
+- Erkennungsqualität über viele Songs und Sprachen. Gelaufen sind sieben Songs; bei
+  einzelnen bleiben Stellen, an denen Whisper Text verschluckt (Wörter von mehreren
+  Sekunden Dauer). Dort hilft nur der Editor oder ein eingefügter Songtext.
 - Verhalten bei zugeklapptem Deckel und über Nacht. Nach einem Neustart des Mac startet
   die App nicht von selbst; `./start.sh --daemon` muss erneut aufgerufen werden.
 - Stücke über rund 10 Minuten (Speicherbedarf von Demucs auf `mps`); bis 10:35 min lief es.

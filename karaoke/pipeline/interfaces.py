@@ -36,6 +36,7 @@ class DownloadInfo:
 class Transcript:
     language: str | None
     words: list[Word] = field(default_factory=list)
+    note: str = ""  # Hinweis fuer die Statusanzeige
 
 
 class Separator(Protocol):

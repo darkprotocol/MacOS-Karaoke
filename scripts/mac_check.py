@@ -4,7 +4,7 @@ Aufruf:  ./start.sh check            (alle Pruefungen)
          ./start.sh check --skip-llm (ohne das grosse Sprachmodell)
 
 Geprueft wird der Reihe nach, jeweils mit Zeitmessung:
-  1. System und Umgebung (auch: laeuft das in einer SSH-Sitzung?)
+  1. System und Umgebung
   2. torch: ist mps verfuegbar und rechnet es wirklich?
   3. MLX: rechnet es auf der GPU?
   4. Demucs auf dem Beispielsong (Geraet, Dauer)
@@ -70,7 +70,6 @@ def model_ref(settings, repo_id: str) -> str:
 def check_system(settings):
     print("System:      ", platform.platform())
     print("Prozessor:   ", platform.machine(), "| Python", platform.python_version())
-    print("SSH-Sitzung: ", "ja" if os.environ.get("SSH_CONNECTION") else "nein")
     if sys.platform == "darwin":
         memory = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout.strip()
         chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()

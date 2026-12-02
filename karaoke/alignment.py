@@ -22,6 +22,12 @@ from .lyrics import Line, Word
 # Angenommene Dauer pro Wort, wenn es keinerlei Anhaltspunkt gibt (Anfang/Ende des Songs)
 GUESS_SECONDS_PER_WORD = 0.35
 MIN_WORD_SECONDS = 0.02
+# Ein einzelnes Textwort wird nie ueber eine Pause dieser Laenge hinweg gestreckt
+MAX_GAP_INSIDE_WORD = 0.6
+# Ein Textwort, das mehrere verhoerte Whisper-Woerter ersetzt, dauert hoechstens so lange
+MAX_REPLACED_WORD_SECONDS = 2.0
+# Liegen zwei Woerter derselben Zeile weiter auseinander, wurde eines falsch verankert
+MAX_GAP_INSIDE_LINE = 4.0
 
 _BRACKETS = re.compile(r"\[[^\]]*\]")
 _SECTION_LABEL = re.compile(
@@ -93,6 +99,101 @@ def _spread(tokens: list[str], start: float, end: float) -> list[tuple[float, fl
     return spans
 
 
+def _map_onto_words(tokens: list[str], block: list[Word]) -> list[tuple[float, float]]:
+    """Verteilt Textwoerter auf einen Block verhoerter Whisper-Woerter.
+
+    Die Textwoerter bleiben dabei AN den Whisper-Woertern haengen und werden nie
+    ueber die Pausen dazwischen gestreckt. Frueher wurde die ganze Spanne des Blocks
+    gleichmaessig aufgeteilt; lag darin ein Instrumentalteil, dauerte ein Wort
+    ploetzlich eine halbe Minute und die Anzeige blieb so lange stehen.
+    """
+    n, m = len(tokens), len(block)
+    spans: list[tuple[float, float]] = []
+    if n >= m:
+        # mehrere Textwoerter teilen sich je ein Whisper-Wort
+        groups: list[list[str]] = [[] for _ in range(m)]
+        for i, token in enumerate(tokens):
+            groups[i * m // n].append(token)
+        for word, group in zip(block, groups):
+            spans.extend(_spread(group, word.start, word.end))
+        return spans
+    # ein Textwort deckt mehrere Whisper-Woerter ab, endet aber vor der ersten Pause
+    for i in range(n):
+        first = i * m // n
+        last = max(first, (i + 1) * m // n - 1)
+        end = block[first].end
+        for k in range(first, last):
+            if block[k + 1].start - block[k].end >= MAX_GAP_INSIDE_WORD:
+                break
+            end = block[k + 1].end
+        spans.append((block[first].start, min(end, block[first].start + MAX_REPLACED_WORD_SECONDS)))
+    return spans
+
+
+def _close_line_gaps(lines: list[Line], duration: float | None) -> list[Line]:
+    """Holt versprengte Woerter einer Zeile zu den uebrigen.
+
+    Fehlt dem eingefuegten Text ein gesungener Abschnitt oder verankert der Vergleich ein
+    haeufiges Wort an der falschen Stelle, liegen Woerter derselben Zeile ploetzlich eine
+    halbe Minute auseinander, und die Zeile bliebe so lange auf dem Bildschirm stehen.
+    Die groesste zusammenhaengende Gruppe gilt als richtig; die anderen Woerter ruecken
+    direkt davor bzw. dahinter.
+    """
+    result: list[Line] = []
+    for index, line in enumerate(lines):
+        clusters: list[list[Word]] = [[line[0]]] if line else []
+        for previous, word in zip(line, line[1:]):
+            if word.start - previous.end > MAX_GAP_INSIDE_LINE:
+                clusters.append([])
+            clusters[-1].append(word)
+        if len(clusters) <= 1:
+            result.append(line)
+            continue
+        sizes = [len(cluster) for cluster in clusters]
+        keep = max(range(len(clusters)), key=lambda k: (sizes[k], k))  # bei Gleichstand die spaetere
+        before = [w for cluster in clusters[:keep] for w in cluster]
+        after = [w for cluster in clusters[keep + 1:] for w in cluster]
+        core = clusters[keep]
+
+        moved_before: list[Word] = []
+        if before:
+            lower = result[-1][-1].end if result else 0.0
+            start = min(core[0].start, max(lower, core[0].start - len(before) * GUESS_SECONDS_PER_WORD))
+            moved_before = [
+                Word(w.text, round(a, 3), round(max(b, a + MIN_WORD_SECONDS), 3))
+                for w, (a, b) in zip(before, _spread([w.text for w in before], start, core[0].start))
+            ]
+        moved_after: list[Word] = []
+        if after:
+            upper = lines[index + 1][0].start if index + 1 < len(lines) and lines[index + 1] else duration
+            end = core[-1].end + len(after) * GUESS_SECONDS_PER_WORD
+            if upper is not None:
+                end = max(core[-1].end, min(end, upper))
+            moved_after = [
+                Word(w.text, round(a, 3), round(max(b, a + MIN_WORD_SECONDS), 3))
+                for w, (a, b) in zip(after, _spread([w.text for w in after], core[-1].end, end))
+            ]
+        result.append(moved_before + core + moved_after)
+    return result
+
+
+def _remove_overlaps(lines: list[Line]) -> list[Line]:
+    """Kein Wort endet nach dem Beginn des naechsten (auch nicht ueber Zeilengrenzen)."""
+    flat = [word for line in lines for word in line]
+    fixed: list[Word] = []
+    for word, following in zip(flat, flat[1:] + [None]):
+        end = word.end
+        if following is not None and end > following.start:
+            end = max(following.start, word.start + MIN_WORD_SECONDS)
+        fixed.append(word if end == word.end else Word(word.text, word.start, round(end, 3)))
+    result: list[Line] = []
+    cursor = 0
+    for line in lines:
+        result.append(fixed[cursor:cursor + len(line)])
+        cursor += len(line)
+    return result
+
+
 def align_lyrics(
     lyric_lines: list[list[str]],
     whisper_words: list[Word],
@@ -130,13 +231,8 @@ def align_lyrics(
                     w = whisper_words[j1 + offset]
                     spans[i1 + offset] = (w.start, w.end)
             else:
-                if n > 2 * m:
-                    # Whisper hat hier deutlich zu wenig erkannt: die ganze Luecke
-                    # bis zu den Nachbarn nutzen statt nur die Spanne der Fehlerkennung.
-                    block_start = min(block_start, prev_end)
-                    if j2 < len(whisper_words):
-                        block_end = max(block_end, whisper_words[j2].start)
-                for offset, span in enumerate(_spread(tokens[i1:i2], block_start, block_end)):
+                block = whisper_words[j1:j2]
+                for offset, span in enumerate(_map_onto_words(tokens[i1:i2], block)):
                     spans[i1 + offset] = span
             prev_end = max(prev_end, block_end)
         elif tag == "delete":
@@ -175,4 +271,5 @@ def align_lyrics(
         if line:
             lines.append(words[cursor:cursor + len(line)])
             cursor += len(line)
+    lines = _remove_overlaps(_close_line_gaps(lines, duration))
     return AlignmentResult(lines=lines, matched=matched, total=len(tokens))

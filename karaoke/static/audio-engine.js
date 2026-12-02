@@ -15,6 +15,11 @@ export class AudioEngine {
     this._startedAt = 0;   // ctx.currentTime beim letzten Start
     this._generation = 0;  // unterscheidet "zu Ende gespielt" von "gestoppt"
     this._closed = false;   // nach destroy()
+    this._clockCtx = -1;    // zuletzt gesehener Stand der Tonausgabe-Uhr
+    this._clockWall = 0;    // Systemzeit, zu der sich dieser Stand zuletzt aenderte
+    this._latency = null;   // geglaettete Ausgabeverzoegerung
+    this._latencyWall = 0;
+    this.bridgedSeconds = 0;
     this._volume = 1;       // Gesamtlautstaerke 0..1 (Reglerstellung)
     this.master = null;
   }
@@ -59,14 +64,60 @@ export class AudioEngine {
   /** Aktuelle Position im Song in Sekunden. */
   get currentTime() {
     if (!this.playing) return this._offset;
-    const elapsed = Math.max(0, this.ctx.currentTime - this._startedAt);
-    return Math.min(this.duration, this._offset + elapsed);
+    return Math.min(this.duration, this._offset + this._elapsed());
   }
 
-  /** Position dessen, was gerade HOERBAR ist (Ausgabeverzoegerung abgezogen). */
+  /**
+   * Sekunden seit dem letzten Start. Massgeblich ist die Uhr der Tonausgabe. Bleibt sie
+   * stehen, obwohl die Ausgabe laeuft (manche Browser aktualisieren sie zeitweise nicht),
+   * wird mit der Systemuhr ueberbrueckt, damit die Textanzeige nicht einfriert.
+   */
+  _elapsed() {
+    const ctxTime = this.ctx.currentTime;
+    const wall = performance.now();
+    if (ctxTime !== this._clockCtx) {
+      this._clockCtx = ctxTime;
+      this._clockWall = wall;
+    }
+    let estimate = ctxTime;
+    this.bridgedSeconds = 0;
+    if (this.ctx.state === "running") {
+      this.bridgedSeconds = (wall - this._clockWall) / 1000;
+      estimate += this.bridgedSeconds;
+    }
+    return Math.max(0, estimate - this._startedAt);
+  }
+
+  /**
+   * Position dessen, was gerade HOERBAR ist (Ausgabeverzoegerung abgezogen).
+   * Die gemeldete Verzoegerung kann springen, etwa wenn sich ein Funklautsprecher
+   * zuschaltet. Sie wird deshalb nur langsam nachgefuehrt (hoechstens 5 % der Zeit),
+   * sonst stuende die Anzeige fuer die Dauer des Sprungs still.
+   */
   get heardTime() {
-    const latency = this.playing ? (this.ctx.outputLatency || 0) : 0;
-    return Math.max(0, this.currentTime - latency);
+    if (!this.playing) return this.currentTime;
+    const reported = Math.max(0, Math.min(this.ctx.outputLatency || 0, 5));
+    const wall = performance.now();
+    if (this._latency === null) {
+      this._latency = reported;
+    } else {
+      const maxStep = 0.05 * Math.max(0, wall - this._latencyWall) / 1000;
+      this._latency += Math.max(-maxStep, Math.min(maxStep, reported - this._latency));
+    }
+    this._latencyWall = wall;
+    return Math.max(0, this.currentTime - this._latency);
+  }
+
+  /** Zahlen fuer die Fehlersuche, wenn die Anzeige haengt. */
+  diagnostics() {
+    return {
+      state: this.ctx ? this.ctx.state : "none",
+      ctxTime: this.ctx ? Number(this.ctx.currentTime.toFixed(3)) : 0,
+      bridged: Number((this.bridgedSeconds || 0).toFixed(3)),
+      latencyReported: this.ctx ? Number((this.ctx.outputLatency || 0).toFixed(3)) : 0,
+      latencyUsed: Number((this._latency || 0).toFixed(3)),
+      position: Number(this.currentTime.toFixed(2)),
+    };
   }
 
   /**
@@ -121,6 +172,8 @@ export class AudioEngine {
     const when = this.ctx.currentTime + 0.03;
     for (const source of this.sources) source.start(when, this._offset);
     this._startedAt = when;
+    this._clockCtx = -1;
+    this._clockWall = performance.now();
     this.playing = true;
     // Die laengste Spur bestimmt das Ende.
     const longest = this.sources.reduce((a, b) => (a.buffer.duration >= b.buffer.duration ? a : b));
