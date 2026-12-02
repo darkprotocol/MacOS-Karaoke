@@ -14,6 +14,9 @@ export class AudioEngine {
     this._offset = 0;      // Position im Song, wenn pausiert
     this._startedAt = 0;   // ctx.currentTime beim letzten Start
     this._generation = 0;  // unterscheidet "zu Ende gespielt" von "gestoppt"
+    this._starting = false; // play() wartet gerade auf ctx.resume()
+    this._wantPlay = false; // letzter Wunsch des Nutzers: abspielen?
+    this._closed = false;   // nach destroy()
   }
 
   /** tracks: { name: url }. onProgress(geladen, gesamt) wird je Spur gemeldet. */
@@ -54,21 +57,40 @@ export class AudioEngine {
   }
 
   async play() {
-    if (this.playing) return;
-    await this.ctx.resume();
+    // _starting sperrt einen zweiten Start, solange der erste noch auf den Browser wartet.
+    // Ohne die Sperre startet ein Doppelklick den Song zweimal, und Pause stoppt nur einmal.
+    if (this.playing || this._starting || this._closed) return;
+    this._starting = true;
+    this._wantPlay = true;
+    try {
+      await this.ctx.resume();
+    } finally {
+      this._starting = false;
+    }
+    if (!this._wantPlay || this.playing || this._closed) return; // inzwischen pausiert
     if (this._offset >= this.duration - 0.05) this._offset = 0;
     this._startSources();
   }
 
   pause() {
+    this._wantPlay = false; // bricht auch einen Start ab, der noch unterwegs ist
     if (!this.playing) return;
     this._offset = this.currentTime;
     this._stopSources();
   }
 
   async toggle() {
-    if (this.playing) this.pause();
+    if (this.playing || this._starting) this.pause();
     else await this.play();
+  }
+
+  /** Stoppt alles endgueltig, z. B. beim Verlassen der Seite. */
+  destroy() {
+    this._closed = true;
+    this._wantPlay = false;
+    if (this.playing) this._offset = this.currentTime;
+    this._stopSources();
+    if (this.ctx && this.ctx.state !== "closed") this.ctx.close().catch(() => {});
   }
 
   seek(seconds) {
@@ -80,6 +102,7 @@ export class AudioEngine {
   }
 
   _startSources() {
+    this._stopSources(); // nie zwei Wiedergaben gleichzeitig
     const generation = ++this._generation;
     this.sources = Object.keys(this.buffers).map((name) => {
       const source = this.ctx.createBufferSource();
@@ -95,9 +118,8 @@ export class AudioEngine {
     const longest = this.sources.reduce((a, b) => (a.buffer.duration >= b.buffer.duration ? a : b));
     longest.onended = () => {
       if (generation !== this._generation || !this.playing) return;
-      this.playing = false;
+      this._stopSources(); // auch eine kuerzere zweite Spur sicher beenden
       this._offset = this.duration;
-      this.sources = [];
       if (this.onended) this.onended();
     };
   }

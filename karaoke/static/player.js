@@ -165,6 +165,11 @@ function wake() {
 }
 for (const type of ["mousemove", "mousedown", "keydown", "touchstart"]) document.addEventListener(type, wake);
 
+// Beim Verlassen der Seite (z. B. "Bibliothek") den Ton sicher beenden. Manche Browser
+// behalten die Seite sonst im Zwischenspeicher fuer "Zurueck" am Leben.
+window.addEventListener("pagehide", () => engine.destroy());
+window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
+
 // ------------------------------------------------------------------ Start
 
 async function main() {

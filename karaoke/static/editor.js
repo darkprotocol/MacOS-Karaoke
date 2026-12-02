@@ -289,6 +289,11 @@ $("re-text").addEventListener("click", () => reprocess("lyrics"));
 $("re-transcribe").addEventListener("click", () => reprocess("transcribe"));
 $("re-full").addEventListener("click", () => reprocess("full"));
 
+// Beim Verlassen der Seite (z. B. "Bibliothek") den Ton sicher beenden. Manche Browser
+// behalten die Seite sonst im Zwischenspeicher fuer "Zurueck" am Leben.
+window.addEventListener("pagehide", () => engine.destroy());
+window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
+
 // -------------------------------------------------------------------- Start
 
 async function main() {
