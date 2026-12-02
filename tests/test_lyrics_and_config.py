@@ -100,7 +100,7 @@ def test_env_file_parsing(tmp_path):
 def test_defaults(tmp_path):
     settings = load_settings(env={}, env_file=tmp_path / "fehlt.env")
     assert settings.host == "127.0.0.1" and settings.port == 8080
-    assert settings.llm_model == "mlx-community/Qwen3.8-27B-4bit"
+    assert settings.llm_model == "mlx-community/Qwen3.5-9B-8bit"
     assert settings.whisper_model == "mlx-community/whisper-large-v3-turbo"
     assert settings.demucs_model == "htdemucs_ft"
     assert settings.model_dir("a/b").name == "a__b"

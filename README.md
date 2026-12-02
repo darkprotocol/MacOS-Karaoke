@@ -5,9 +5,9 @@ entfernt den Gesang, erkennt den Text mit Zeitstempeln und zeigt ihn im Browser
 wortgenau synchron zur Instrumentalspur an. Alles läuft auf dem eigenen Mac: kein
 Docker, keine Cloud-Dienste.
 
-> **Stand: Phase 1 (auf Windows entwickelt).** Die Modell-Schritte mit MLX (Whisper, Qwen)
-> und die GPU-Nutzung konnten noch nicht ausgeführt werden. Was geprüft ist und was auf dem
-> Mac noch offen ist, steht unter [Prüfstand](#prüfstand).
+> **Stand: auf einem MacBook Air M3 mit 24 GB RAM geprüft** (2. Dezember 2026, macOS 27,
+> über SSH). Einrichtung, alle Modell-Schritte, GPU-Nutzung, Hintergrundbetrieb und Zugriff
+> sind dort gelaufen. Einzelheiten und offene Punkte stehen unter [Prüfstand](#prüfstand).
 
 ## Schnellstart auf dem Mac
 
@@ -16,15 +16,16 @@ Docker, keine Cloud-Dienste.
 ```
 
 Mehr ist nicht nötig. Es muss vorher nichts installiert sein: kein Homebrew, kein Python,
-kein ffmpeg, kein Ollama. Der erste Start braucht Internet und lädt rund 20 GB:
+kein ffmpeg, kein Ollama, auch keine Xcode-Werkzeuge. Der erste Start braucht Internet
+und lädt rund 15 GB:
 
 | Was | Wohin | Größe |
 |---|---|---|
 | uv (eine Datei, mit Prüfsumme geprüft) | `.tools/` | ca. 15 MB |
-| Python 3.12 und alle Pakete, inklusive ffmpeg als Paket | `.tools/`, `.venv/` | ca. 2 GB (geschätzt) |
+| Python 3.12 und alle Pakete, inklusive ffmpeg als Paket | `.tools/`, `.venv/` | 2,7 GB |
 | Demucs `htdemucs_ft` | `models/` | 0,3 GB |
 | Whisper `mlx-community/whisper-large-v3-turbo` | `models/` | 1,6 GB |
-| Qwen `mlx-community/Qwen3.8-27B-4bit` | `models/` | 16,1 GB |
+| Qwen `mlx-community/Qwen3.5-9B-8bit` | `models/` | 10,5 GB |
 
 Danach öffnet sich <http://localhost:8080>. Spätere Starts brauchen kein Internet mehr.
 
@@ -113,7 +114,7 @@ erreichbar. Bei zugeklapptem Deckel ohne Netzteil schläft ein MacBook trotzdem.
 |---|---|---|
 | `HOST` | `127.0.0.1` | `0.0.0.0` für Zugriff im Heimnetz |
 | `PORT` | `8080` | Port der Web-App |
-| `LLM_MODEL` | `mlx-community/Qwen3.8-27B-4bit` | Sprachmodell (MLX-Format von Hugging Face) |
+| `LLM_MODEL` | `mlx-community/Qwen3.5-9B-8bit` | Sprachmodell (MLX-Format von Hugging Face) |
 | `LLM_ENABLED` | `1` | `0` = ohne Sprachmodell, Text bleibt unkorrigiert |
 | `WHISPER_MODEL` | `mlx-community/whisper-large-v3-turbo` | Texterkennung |
 | `DEMUCS_MODEL` | `htdemucs_ft` | Stimmtrennung |
@@ -122,6 +123,12 @@ erreichbar. Bei zugeklapptem Deckel ohne Netzteil schläft ein MacBook trotzdem.
 
 Nach einer Änderung an einem Modellnamen lädt `./start.sh` das neue Modell beim nächsten
 Start.
+
+**Zum Sprachmodell.** Geplant war `mlx-community/Qwen3.8-27B-4bit` (16,1 GB). Das Zielgerät
+hat aber 24 GB statt 36 GB RAM, dafür ist es zu groß. Standard ist deshalb
+`mlx-community/Qwen3.5-9B-8bit` (10,5 GB, Spitzenbedarf gemessen 10,0 GB), das größte
+Qwen-Modell unterhalb der 27B-Klasse mit MLX-Fassung. Auf einem Mac mit 36 GB oder mehr
+kann man das 27B-Modell in `.env` eintragen; es wurde hier **nicht** ausgeführt.
 
 ## So arbeitet die Pipeline
 
@@ -153,6 +160,10 @@ geprüft: Indizes im gültigen Bereich, genau ein Text pro Index, höchstens die
 Wörter geändert. Ist sie ungültig, gibt es einen zweiten Versuch; danach bleibt der
 Abschnitt unkorrigiert und wird nach Pausen und Satzzeichen umbrochen. Die Zeitstempel
 kommen in jedem Fall unverändert von Whisper.
+
+Als Sicherheitsnetz teilt die App danach jede Zeile, die über eine Gesangspause von
+mindestens 1,0 s reicht oder mehr als 10 Wörter hat. Auch dabei ändern sich weder Text
+noch Zeiten.
 
 **Eigener Text.** Der eingefügte Text wird mit `difflib.SequenceMatcher` auf die
 Whisper-Wörter abgebildet. Gleiche Wörter übernehmen den Zeitstempel direkt, verhörte
@@ -221,7 +232,7 @@ Daten liegen in `data/karaoke.sqlite3` und `data/songs/<id>/`.
 ## Entwicklung unter Windows
 
 Die MLX-Pakete sind in `pyproject.toml` auf Apple Silicon beschränkt, alles andere läuft
-auch unter Windows. In Phase 1 wurde ohne uv gearbeitet, mit dem vorhandenen Python 3.12:
+auch unter Windows. Dort wurde ohne uv gearbeitet, mit dem vorhandenen Python 3.12:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -266,52 +277,69 @@ Der echte Demucs-Test lädt beim ersten Mal die Gewichte (0,3 GB):
 
 ## Prüfstand
 
-### Auf Windows ausgeführt und geprüft
+### Auf dem Mac ausgeführt (MacBook Air M3, 24 GB, macOS 27, über SSH)
 
-- 91 automatische Tests: Alignment, Qwen-Merge mit gemocktem LLM (gültige und ungültige
-  Antworten, Zeitstempel unverändert), API, Job-Ablauf (ein Song gleichzeitig, Reihenfolge,
-  Neustart nach Abbruch, Fehlerfälle), Datenbank, Einstellungen, Beispielsong.
-- ffmpeg aus `imageio-ffmpeg`: Umwandeln nach WAV, Kodieren nach M4A (Windows-Binärdatei).
-- Demucs 4.1.0 mit `htdemucs_ft`, **auf der CPU**: echter Lauf, Gewichte im Projektordner,
-  Offline-Start, Speicher-Freigabe ohne Fehler. 50 s Audio in etwa 10 s.
-- Frontend im Browser: Startseite, Upload mit Fortschritt und Schrittanzeige (mit
-  Attrappen), Player (Wortfärbung, Zeilenwechsel, Einzähler, Gesang-Regler, Text-Versatz,
-  Speichern der Regler), Editor (Wort ändern, Zeiten setzen, Zeilen verschieben, verbinden,
-  teilen, speichern), Neuverarbeitung mit eigenem Text.
-- `start.sh`: Syntaxprüfung sowie `--help` und `status`. Zeilenenden LF, ausführbar.
+| Punkt | Ergebnis |
+|---|---|
+| `./start.sh` auf frischem Mac | uv 0.13.12 mit Prüfsumme, Python 3.12.16, 95 Pakete; `uv.lock` liegt im Repository |
+| Nichts außerhalb des Projektordners | bestätigt: kein `~/.cache`, `~/.local`, `~/.config`; nur übliche macOS-Systemaktivität |
+| ffmpeg | arm64-Binärdatei aus `imageio-ffmpeg`, MP3 lesen und AAC schreiben funktioniert |
+| Modell-Downloads | nach `models/`, mit Fortschritt; danach startet die App im Offline-Modus |
+| GPU in der SSH-Sitzung | torch: `mps` verfügbar und rechnet; MLX: `Device(gpu, 0)` |
+| Demucs `htdemucs_ft` | läuft auf `mps` |
+| mlx-whisper | Wort-Zeitstempel und automatische Spracherkennung funktionieren |
+| Qwen über mlx-lm | `Qwen3.5-9B-8bit` lädt in 4,8 s, Denkmodus aus, gültiges JSON, Spitze 10,0 GB, nach dem Entladen 0 GB |
+| Hintergrundbetrieb | `--daemon` läuft nach Ende der SSH-Sitzung weiter (Elternprozess 1), nutzt weiter die GPU |
+| `caffeinate` | läuft genau während der Verarbeitung, danach nicht mehr |
+| Zugriff | SSH-Tunnel vom Windows-PC und `HOST=0.0.0.0` im Heimnetz funktionieren; mit `127.0.0.1` ist die App von außen nicht erreichbar |
+| Tests | alle 93 Tests auf dem Mac bestanden, der echte Demucs-Test auf `mps` |
+| Player | durch den Tunnel mit einem echten Song: Ton laden, Wortfärbung, Einzähler |
 
-### Nur gegen nachgebaute Pakete geprüft
+### Gemessene Zeiten
 
-Die Hüllen um mlx-whisper und mlx-lm sind mit nachgebauten Modulen getestet (richtige
-Parameter, Denkmodus aus, Entladen). Die Aufrufe wurden aus dem Quelltext von
-mlx-whisper und mlx-lm 0.32.2 abgelesen, aber nie gegen die echten Bibliotheken ausgeführt.
+Ein Pop-Song von 3:53 min (MP3), komplette Pipeline im Hintergrunddienst, Akkubetrieb:
 
-### Auf dem Mac zu prüfen (Phase 2)
+| Schritt | Dauer | Anmerkung |
+|---|---|---|
+| Umwandeln | 0,2 s | |
+| Gesang trennen | 22,7 s | Demucs auf `mps`, etwa 10-fache Echtzeit |
+| Text erkennen | 21,5 s | inklusive Modell laden und Spracherkennung; 231 Wörter |
+| Text aufbereiten | 27,7 s | Qwen, 2 Abschnitte, inklusive Modell laden |
+| Speichern | 0,0 s | |
+| **Gesamt** | **72 s** | |
 
-`./start.sh check` deckt die Punkte 4 bis 9 ab und misst die Zeiten.
+Nur den Text neu aufbereiten (ohne Stimmtrennung und Whisper): 28 s.
 
-1. `./start.sh` auf einem frischen Mac: uv-Download mit Prüfsumme, `uv sync` (wurde unter
-   Windows nie ausgeführt), Python 3.12, alle Pakete. `uv.lock` entsteht dabei und sollte
-   danach ins Repository.
-2. Wird wirklich nichts außerhalb des Projektordners angelegt (uv, Python, Caches)?
-3. Liefert `imageio-ffmpeg` auf macOS eine arm64-Binärdatei mit AAC-Encoder?
-4. Modell-Downloads nach `models/` mit Fortschrittsanzeige, danach Offline-Start.
-5. **Lädt `mlx-community/Qwen3.8-27B-4bit` mit mlx-lm?** Das Modell wurde mit mlx-vlm
-   konvertiert (multimodal, `model_type: qwen3_5`). mlx-lm 0.32.2 hat einen passenden
-   Lader, der die Bild-Gewichte verwirft. Das ist nur aus dem Quelltext abgelesen. Falls es
-   nicht lädt: ein kleineres Qwen-Modell mit MLX-Version suchen, prüfen und hier nennen.
-6. Schaltet `enable_thinking=False` den Denkmodus ab, und liefert Qwen das verlangte JSON?
-   Speicherbedarf (erwartet ca. 18 GB) und Geschwindigkeit.
-7. Demucs auf `mps`: läuft es, wie schnell, greift die CPU-Ausweichlösung bei Fehlern?
-8. mlx-whisper: Wort-Zeitstempel, automatische Spracherkennung, Qualität bei Gesang.
-9. Wird der Speicher nach jedem Schritt wirklich frei (MPS und MLX)?
-10. **Nutzt die App die GPU auch in einer SSH-Sitzung** und im Hintergrund (`--daemon`)?
-11. Komplette Pipeline mit einer echten Audiodatei, Dauer pro Schritt.
-12. `./start.sh --daemon`: läuft nach Ende der SSH-Sitzung weiter; `caffeinate` aktiv
-    während der Verarbeitung.
-13. Player in Safari und Chrome auf dem Mac: Ton, Synchronität, **Vollbild** (ließ sich im
-    Vorschaufenster unter Windows nicht auslösen).
-14. Zugriff per SSH-Tunnel vom Windows-PC und mit `HOST=0.0.0.0` im Heimnetz.
+### Beobachtungen aus dem echten Lauf
+
+- Qwen3.5-9B hat an diesem Song kein Wort geändert und beide Abschnitte gültig beantwortet.
+  An einer kurzen deutschen Sprachprobe hat es dagegen ein Wort falsch „korrigiert“.
+  Die Korrekturqualität des kleineren Modells ist also durchwachsen; mit eingefügtem
+  Songtext umgeht man das.
+- Ohne Nachbearbeitung bildete das Modell Zeilen mit bis zu 14 Wörtern über Pausen hinweg.
+  Seit der Zeilenteilung an Pausen sind es höchstens 9 Wörter pro Zeile.
+- uv meldet auf einem Mac ohne Xcode-Werkzeuge „Failed to patch the install name“ für
+  Python. Das betrifft nur das Bauen nativer Erweiterungen; hier werden nur fertige Pakete
+  installiert, alle Schritte laufen.
+- Auf dem Mac gibt es ohne Xcode-Werkzeuge kein `git`. Das Projekt wird deshalb per
+  `tar` über SSH kopiert, der Ordner auf dem Mac ist kein Git-Repository.
+
+### Noch nicht geprüft
+
+- `mlx-community/Qwen3.8-27B-4bit`: nie geladen, auf 24 GB zu groß.
+- **Vollbild** und die Wiedergabe in Safari direkt am Mac. Der Player wurde nur im
+  Vorschaufenster unter Windows bedient, dort lässt sich Vollbild nicht auslösen.
+- Erkennungsqualität über viele Songs und andere Sprachen. Gelaufen sind ein englischer
+  Song und eine deutsche Sprachprobe.
+- Verhalten bei zugeklapptem Deckel und über Nacht. Nach einem Neustart des Mac startet
+  die App nicht von selbst; `./start.sh --daemon` muss erneut aufgerufen werden.
+- Songs, die deutlich länger sind als vier Minuten (Speicherbedarf von Demucs auf `mps`).
+
+### Auf Windows geprüft (Entwicklung)
+
+- Dieselben 93 Tests, mit Demucs auf der CPU.
+- Frontend im Browser: Upload mit Schrittanzeige (mit Attrappen), Player, Editor,
+  Neuverarbeitung mit eigenem Text.
 
 ## Bekannte Grenzen
 

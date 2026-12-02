@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-DEFAULT_LLM_MODEL = "mlx-community/Qwen3.8-27B-4bit"
+DEFAULT_LLM_MODEL = "mlx-community/Qwen3.5-9B-8bit"
 DEFAULT_WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_DEMUCS_MODEL = "htdemucs_ft"
 

@@ -50,7 +50,7 @@ def test_pages_and_static_files_are_served(client):
 
 def test_status_reports_configuration(client):
     status = client.get("/api/status").json()
-    assert status["llm_model"] == "mlx-community/Qwen3.8-27B-4bit"
+    assert status["llm_model"] == "mlx-community/Qwen3.5-9B-8bit"
     assert status["queued"] == 0 and status["processing"] is None
     assert ".flac" in status["allowed_extensions"]
 
