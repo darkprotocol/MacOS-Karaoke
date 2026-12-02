@@ -35,7 +35,8 @@ export UV_PYTHON_BIN_DIR="$TOOLS/bin"
 export UV_PYTHON_INSTALL_BIN=0
 export UV_PROJECT_ENVIRONMENT="$VENV"
 export UV_MANAGED_PYTHON=1
-export UV_NO_CONFIG=1
+# Kein UV_NO_CONFIG: damit wuerde uv auch .python-version und [tool.uv] uebergehen.
+export UV_PYTHON="$(cat "$ROOT/.python-version")"
 export HF_HOME="$ROOT/models/hf-cache"
 export TORCH_HOME="$ROOT/models/torch"
 export XDG_CACHE_HOME="$TOOLS/cache"
@@ -69,7 +70,7 @@ ensure_uv() {
   local target
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)   target="aarch64-apple-darwin" ;;
-    Darwin-x86_64)  target="x86_64-apple-darwin" ;;
+    Darwin-x86_64)  fail "Intel-Macs werden nicht unterstuetzt (MLX braucht Apple Silicon)." ;;
     Linux-x86_64)   target="x86_64-unknown-linux-gnu" ;;
     Linux-aarch64)  target="aarch64-unknown-linux-gnu" ;;
     *) fail "Nicht unterstuetztes System: $(uname -s) $(uname -m)" ;;
