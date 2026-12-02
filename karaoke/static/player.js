@@ -125,7 +125,12 @@ function setOffset(seconds, save = true) {
   if (save) saveSettings({ lyrics_offset: seconds });
 }
 
-$("play").addEventListener("click", () => engine.toggle());
+$("play").addEventListener("click", (event) => {
+  // event.detail zaehlt die Klicks: Der zweite Klick eines Doppelklicks soll nicht
+  // gleich wieder pausieren.
+  if (event.detail > 1) return;
+  engine.toggle();
+});
 $("vocals").addEventListener("input", (e) => setVocals(Number(e.target.value)));
 $("offset").addEventListener("input", (e) => setOffset(Number(e.target.value)));
 $("offset-reset").addEventListener("click", () => setOffset(0));
@@ -148,7 +153,14 @@ $("lyrics-area").addEventListener("dblclick", toggleFullscreen);
 
 document.addEventListener("keydown", (event) => {
   if (event.target.tagName === "INPUT" && event.target.type !== "range") return;
-  if (event.code === "Space") { event.preventDefault(); if (!$("play").disabled) engine.toggle(); }
+  if (event.code === "Space") {
+    event.preventDefault();
+    // Gedrueckt gehaltene Taste nicht als viele Tastendruecke werten.
+    if (event.repeat) return;
+    // Ein fokussierter Knopf wuerde beim Loslassen der Leertaste zusaetzlich "klicken".
+    if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
+    if (!$("play").disabled) engine.toggle();
+  }
   else if (event.key === "f" || event.key === "F") toggleFullscreen();
   else if (event.key === "ArrowLeft") { event.preventDefault(); engine.seek(engine.currentTime - 5); }
   else if (event.key === "ArrowRight") { event.preventDefault(); engine.seek(engine.currentTime + 5); }

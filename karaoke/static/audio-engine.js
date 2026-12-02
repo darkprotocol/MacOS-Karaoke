@@ -14,8 +14,6 @@ export class AudioEngine {
     this._offset = 0;      // Position im Song, wenn pausiert
     this._startedAt = 0;   // ctx.currentTime beim letzten Start
     this._generation = 0;  // unterscheidet "zu Ende gespielt" von "gestoppt"
-    this._starting = false; // play() wartet gerade auf ctx.resume()
-    this._wantPlay = false; // letzter Wunsch des Nutzers: abspielen?
     this._closed = false;   // nach destroy()
   }
 
@@ -56,38 +54,33 @@ export class AudioEngine {
     return Math.max(0, this.currentTime - latency);
   }
 
-  async play() {
-    // _starting sperrt einen zweiten Start, solange der erste noch auf den Browser wartet.
-    // Ohne die Sperre startet ein Doppelklick den Song zweimal, und Pause stoppt nur einmal.
-    if (this.playing || this._starting || this._closed) return;
-    this._starting = true;
-    this._wantPlay = true;
-    try {
-      await this.ctx.resume();
-    } finally {
-      this._starting = false;
-    }
-    if (!this._wantPlay || this.playing || this._closed) return; // inzwischen pausiert
+  /**
+   * Startet sofort und ohne zu warten. Die Quellen werden direkt im Klick angelegt;
+   * laeuft die Tonausgabe des Browsers noch nicht, beginnen sie, sobald sie laeuft.
+   * Weil `playing` damit sofort gilt, kann ein zweiter Klick nie einen zweiten Start
+   * ausloesen (frueher: Song lief doppelt, Pause stoppte nur eine Wiedergabe).
+   */
+  play() {
+    if (this.playing || this._closed) return;
+    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
     if (this._offset >= this.duration - 0.05) this._offset = 0;
     this._startSources();
   }
 
   pause() {
-    this._wantPlay = false; // bricht auch einen Start ab, der noch unterwegs ist
     if (!this.playing) return;
     this._offset = this.currentTime;
     this._stopSources();
   }
 
-  async toggle() {
-    if (this.playing || this._starting) this.pause();
-    else await this.play();
+  toggle() {
+    if (this.playing) this.pause();
+    else this.play();
   }
 
   /** Stoppt alles endgueltig, z. B. beim Verlassen der Seite. */
   destroy() {
     this._closed = true;
-    this._wantPlay = false;
     if (this.playing) this._offset = this.currentTime;
     this._stopSources();
     if (this.ctx && this.ctx.state !== "closed") this.ctx.close().catch(() => {});

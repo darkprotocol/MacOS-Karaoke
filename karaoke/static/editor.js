@@ -224,14 +224,26 @@ window.addEventListener("beforeunload", (event) => { if (dirty) event.preventDef
 
 // ------------------------------------------------------------ Wiedergabe
 
-$("play").addEventListener("click", () => engine.toggle());
+$("play").addEventListener("click", (event) => {
+  // event.detail zaehlt die Klicks: Der zweite Klick eines Doppelklicks soll nicht
+  // gleich wieder pausieren.
+  if (event.detail > 1) return;
+  engine.toggle();
+});
 $("with-vocals").addEventListener("change", (e) => engine.setGain("vocals", e.target.checked ? 1 : 0));
 $("seek").addEventListener("input", () => { seeking = true; });
 $("seek").addEventListener("change", (e) => { engine.seek(Number(e.target.value)); seeking = false; });
 document.addEventListener("keydown", (event) => {
   const tag = event.target.tagName;
   if (tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && !["range", "checkbox"].includes(event.target.type))) return;
-  if (event.code === "Space" && !$("play").disabled) { event.preventDefault(); engine.toggle(); }
+  if (event.code === "Space" && !$("play").disabled) {
+    event.preventDefault();
+    // Gedrueckt gehaltene Taste nicht als viele Tastendruecke werten.
+    if (event.repeat) return;
+    // Ein fokussierter Knopf wuerde beim Loslassen der Leertaste zusaetzlich "klicken".
+    if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
+    engine.toggle();
+  }
 });
 
 function tick() {
