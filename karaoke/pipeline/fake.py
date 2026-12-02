@@ -14,13 +14,33 @@ from pathlib import Path
 
 from ..lyrics import Word
 from .ffmpeg import read_wav, wav_duration, write_wav
-from .interfaces import PipelineDeps, Progress, SeparationInfo, Transcript
+from .interfaces import DownloadInfo, PipelineDeps, Progress, SeparationInfo, Transcript
 
 FAKE_TEXT = (
     "Dies ist nur ein Test ohne echte Modelle "
     "der Text hier wurde nicht erkannt sondern erfunden "
     "auf dem Mac erscheint an dieser Stelle der echte Songtext"
 ).split()
+
+
+class FakeDownloader:
+    """Laedt nichts herunter, sondern schreibt einen Testton als source.wav."""
+
+    def __init__(self, delay: float = 0.0, seconds: float = 12.0):
+        self.delay = delay
+        self.seconds = seconds
+
+    def download(self, url: str, target_dir: Path, progress: Progress) -> DownloadInfo:
+        import numpy as np
+
+        for step in range(1, 6):
+            time.sleep(self.delay / 5)
+            progress(step / 5)
+        t = np.arange(int(self.seconds * 44100)) / 44100
+        tone = (0.3 * np.sin(2 * np.pi * 330 * t)).astype(np.float32)
+        path = target_dir / "source.wav"
+        write_wav(path, np.stack([tone, tone]), 44100)
+        return DownloadInfo(path=path, title="Testvideo (Attrappe)", artist="Niemand", duration=self.seconds)
 
 
 class FakeSeparator:
@@ -83,4 +103,5 @@ def fake_deps(delay: float = 0.0) -> PipelineDeps:
         separator=lambda: FakeSeparator(delay),
         transcriber=lambda: FakeTranscriber(delay),
         llm=lambda: FakeLLM(delay),
+        downloader=lambda: FakeDownloader(delay),
     )

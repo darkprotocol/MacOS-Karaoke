@@ -61,6 +61,23 @@ def real_deps(settings: Settings) -> PipelineDeps:
         separator=lambda: DemucsSeparator(settings.demucs_model, settings.demucs_device),
         transcriber=lambda: MlxWhisperTranscriber(model_ref(settings.whisper_model)),
         llm=(lambda: MlxQwenLLM(model_ref(settings.llm_model))) if settings.llm_enabled else None,
+        downloader=_downloader_factory(settings),
+    )
+
+
+def _downloader_factory(settings: Settings):
+    """Download per YouTube-Link, sofern yt-dlp installiert ist."""
+    try:
+        import yt_dlp  # noqa: F401
+    except ImportError:
+        return None
+    from .config import ROOT
+    from .pipeline.download import YtDlpDownloader
+
+    return lambda: YtDlpDownloader(
+        cache_dir=ROOT / ".tools" / "cache" / "yt-dlp",
+        max_minutes=settings.max_download_minutes,
+        max_megabytes=settings.max_upload_mb,
     )
 
 
@@ -142,7 +159,9 @@ class JobWorker:
             self._thread = None
 
     def enqueue(self, song_id: str) -> dict[str, Any]:
-        job = self.db.create_job(song_id, new_steps())
+        song = self.db.get_song(song_id)
+        with_download = bool(song and song.get("source_url"))
+        job = self.db.create_job(song_id, new_steps(with_download))
         self.db.update_song(song_id, status="queued")
         self._wake.set()
         return job
@@ -165,6 +184,18 @@ class JobWorker:
                 continue
             self.process(job)
 
+    def _apply_metadata(self, song: dict[str, Any], meta: dict[str, str]) -> None:
+        """Uebernimmt Titel und Interpret aus dem Download, wo der Nutzer nichts angegeben hat."""
+        from .pipeline.download import URL_PLACEHOLDER_TITLE
+
+        fields: dict[str, Any] = {}
+        if meta.get("title") and song["title"] == URL_PLACEHOLDER_TITLE:
+            fields["title"] = meta["title"][:200]
+        if meta.get("artist") and not song["artist"]:
+            fields["artist"] = meta["artist"][:200]
+        if fields:
+            self.db.update_song(song["id"], **fields)
+
     def process(self, job: dict[str, Any]) -> None:
         """Verarbeitet genau einen Job (synchron; in Tests auch direkt aufrufbar)."""
         song = self.db.get_song(job["song_id"])
@@ -179,7 +210,8 @@ class JobWorker:
         try:
             with keep_awake():
                 result = run_pipeline(
-                    song, self.song_dir(song["id"]), self.deps, reporter, self.settings.llm_enabled
+                    song, self.song_dir(song["id"]), self.deps, reporter, self.settings.llm_enabled,
+                    on_metadata=lambda meta: self._apply_metadata(song, meta),
                 )
             self.db.update_song(
                 song["id"], status="done", language=result.language, duration=result.duration

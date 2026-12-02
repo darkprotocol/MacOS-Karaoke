@@ -20,7 +20,7 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from ..alignment import align_lyrics, parse_lyrics_text
 from ..llm_merge import correct_and_split, fallback_lines
@@ -30,6 +30,7 @@ from .interfaces import PipelineDeps, Transcript
 
 log = logging.getLogger(__name__)
 
+DOWNLOAD_STEP = ("download", "Herunterladen")
 STEP_DEFS: list[tuple[str, str]] = [
     ("convert", "Umwandeln"),
     ("separate", "Gesang trennen"),
@@ -44,10 +45,12 @@ TRANSCRIPT_FILE = "transcript.json"
 LYRICS_FILE = "lyrics.json"
 
 
-def new_steps() -> list[dict[str, Any]]:
+def new_steps(with_download: bool = False) -> list[dict[str, Any]]:
+    """Die Schritte eines Jobs. Songs aus einem Link bekommen vorab "Herunterladen"."""
+    definitions = ([DOWNLOAD_STEP] if with_download else []) + STEP_DEFS
     return [
         {"key": key, "label": label, "status": "pending", "progress": None, "seconds": None, "detail": ""}
-        for key, label in STEP_DEFS
+        for key, label in definitions
     ]
 
 
@@ -70,14 +73,12 @@ def write_json_atomic(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
-def find_source(song_dir: Path, song: dict[str, Any]) -> Path:
+def find_source(song_dir: Path, song: dict[str, Any]) -> Path | None:
     name = song.get("source_file") or ""
     if name and (song_dir / name).is_file():
         return song_dir / name
-    candidates = sorted(song_dir.glob("source.*"))
-    if not candidates:
-        raise FileNotFoundError("Die hochgeladene Originaldatei fehlt.")
-    return candidates[0]
+    candidates = [p for p in sorted(song_dir.glob("source.*")) if not p.name.endswith(".part")]
+    return candidates[0] if candidates else None
 
 
 def load_transcript(path: Path, requested: str | None) -> Transcript | None:
@@ -101,7 +102,9 @@ def run_pipeline(
     deps: PipelineDeps,
     reporter: StepReporter,
     llm_enabled: bool = True,
+    on_metadata: Callable[[dict[str, str]], None] | None = None,
 ) -> PipelineResult:
+    """`on_metadata` erhaelt Titel und Interpret, sobald ein Download sie geliefert hat."""
     work = song_dir / "work"
     instrumental = song_dir / INSTRUMENTAL_FILE
     vocals = song_dir / VOCALS_FILE
@@ -110,6 +113,24 @@ def run_pipeline(
     duration = song.get("duration")
 
     try:
+        # ---- 0: Herunterladen (nur Songs aus einem Link) -------------------
+        source = find_source(song_dir, song)
+        source_url = song.get("source_url") or ""
+        if source_url:
+            if source is not None or (instrumental.is_file() and vocals.is_file()):
+                reporter.finish("download", "bereits vorhanden", skipped=True)
+            elif deps.downloader is None:
+                raise RuntimeError("Das Herunterladen per Link ist nicht eingerichtet.")
+            else:
+                reporter.start("download")
+                info = deps.downloader().download(
+                    source_url, song_dir, lambda fraction: reporter.progress("download", fraction)
+                )
+                source = info.path
+                if on_metadata is not None:
+                    on_metadata({"title": info.title, "artist": info.artist})
+                reporter.finish("download", info.title or source.name)
+
         # ---- 1 + 2: Umwandeln und Gesang trennen ---------------------------
         if instrumental.is_file() and vocals.is_file():
             reporter.finish("convert", "bereits vorhanden", skipped=True)
@@ -117,7 +138,9 @@ def run_pipeline(
         else:
             reporter.start("convert")
             source_wav = work / "source.wav"
-            convert_to_wav(find_source(song_dir, song), source_wav)
+            if source is None:
+                raise FileNotFoundError("Die Originaldatei fehlt.")
+            convert_to_wav(source, source_wav)
             duration = wav_duration(source_wav)
             reporter.finish("convert", f"{duration:.0f} s Audio")
 

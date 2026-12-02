@@ -44,6 +44,7 @@ Nichts außerhalb des Projektordners wird verändert. **Ordner löschen = alles 
 | `./start.sh logs` | Protokoll mitlesen (`data/logs/server.log`) |
 | `./start.sh setup` | nur einrichten, nicht starten |
 | `./start.sh check` | Prüfliste für den Mac ausführen (GPU, Modelle, Zeiten) |
+| `./start.sh update-ytdlp` | yt-dlp aktualisieren, wenn YouTube-Links nicht mehr laden |
 | `./start.sh test` | Tests ausführen |
 
 ### Start per Doppelklick
@@ -70,7 +71,8 @@ dort sieht man den Fortschritt.
 
 ## Bedienung
 
-**Hochladen.** Auf der Startseite eine Datei wählen (mp3, wav, flac, m4a). Optional Titel,
+**Hochladen.** Auf der Startseite eine Datei wählen (mp3, wav, flac, m4a) oder einen
+YouTube-Link einfügen (siehe unten). Optional Titel,
 Interpret und Sprache angeben. Die Sprache wird sonst automatisch erkannt. Die Verarbeitung
 läuft im Hintergrund, immer nur ein Song gleichzeitig; weitere Uploads warten in der
 Schlange. Jeder Schritt zeigt Status, Fortschritt und Dauer.
@@ -79,6 +81,20 @@ Schlange. Jeder Schritt zeigt Status, Fortschritt und Dauer.
 einfügst, übernimmt die App dessen Wortlaut und Zeilenumbrüche und richtet ihn nur noch
 zeitlich an der Aufnahme aus. Qwen wird dann nicht gebraucht. Abschnittsmarken wie
 `[Chorus]` oder `Strophe 2:` werden ignoriert.
+
+**YouTube-Link.** Statt einer Datei kann man auf der Startseite einen Link zu einem
+einzelnen YouTube-Video einfügen. Die App lädt dann nur dessen Tonspur (mit `yt-dlp`),
+übernimmt Titel und Kanal als Titel und Interpret, sofern nichts eingetragen wurde, und
+verarbeitet sie wie eine hochgeladene Datei. Playlists, Livestreams und Videos über
+20 Minuten (`MAX_DOWNLOAD_MINUTES`) werden abgelehnt, ebenso Links zu anderen Seiten.
+
+- Das ist die einzige Funktion, die zur Laufzeit einen fremden Dienst anspricht. Alles
+  andere läuft weiter ohne Internet.
+- Bitte nur Inhalte laden, die man laden darf (eigene Videos, freie Lizenzen, mit
+  Erlaubnis). Die Nutzungsbedingungen von YouTube und das Urheberrecht gelten unabhängig
+  von dieser App.
+- YouTube ändert sich häufig. Wenn Links plötzlich nicht mehr laden, hilft meist
+  `./start.sh update-ytdlp` und danach ein Neustart der App.
 
 **Player.** Spielt das Instrumental, zeigt die aktuelle und die nächste Zeile und färbt
 die Wörter beim Singen ein. Vor einem Einsatz nach längerer Pause läuft ein Einzähler.
@@ -144,6 +160,7 @@ erreichbar. Bei zugeklapptem Deckel ohne Netzteil schläft ein MacBook trotzdem.
 | `DEMUCS_MODEL` | `htdemucs_ft` | Stimmtrennung |
 | `DEMUCS_DEVICE` | `auto` | `auto` (mps, sonst cpu), `mps` oder `cpu` |
 | `MAX_UPLOAD_MB` | `500` | größte erlaubte Datei |
+| `MAX_DOWNLOAD_MINUTES` | `20` | längstes Video, das per YouTube-Link geladen wird |
 
 Nach einer Änderung an einem Modellnamen lädt `./start.sh` das neue Modell beim nächsten
 Start.
@@ -158,6 +175,7 @@ kann man das 27B-Modell in `.env` eintragen; es wurde hier **nicht** ausgeführt
 
 | Schritt | Werkzeug | Ergebnis |
 |---|---|---|
+| 0. Herunterladen (nur bei Link) | yt-dlp, JavaScript-Laufzeit aus dem Paket `deno` | Tonspur als `source.webm` oder `source.m4a` |
 | 1. Umwandeln | ffmpeg (aus dem Paket `imageio-ffmpeg`) | WAV, 44,1 kHz, Stereo |
 | 2. Gesang trennen | Demucs `htdemucs_ft` auf `mps`, sonst CPU | `vocals.m4a`, `instrumental.m4a` |
 | 3. Text erkennen | mlx-whisper, `word_timestamps=True` | `transcript.json` |
@@ -241,6 +259,7 @@ karaoke/
     interfaces.py        Schnittstellen der Modell-Schritte
     runner.py            Ablauf der fünf Schritte
     ffmpeg.py            ffmpeg-Aufrufe
+    download.py          YouTube-Link mit yt-dlp
     separate.py          Demucs
     transcribe.py        mlx-whisper
     llm.py               Qwen über mlx-lm
@@ -316,7 +335,8 @@ Der echte Demucs-Test lädt beim ersten Mal die Gewichte (0,3 GB):
 | Hintergrundbetrieb | `--daemon` läuft nach Ende der SSH-Sitzung weiter (Elternprozess 1), nutzt weiter die GPU |
 | `caffeinate` | läuft genau während der Verarbeitung, danach nicht mehr |
 | Zugriff | SSH-Tunnel vom Windows-PC und `HOST=0.0.0.0` im Heimnetz funktionieren; mit `127.0.0.1` ist die App von außen nicht erreichbar |
-| Tests | alle 93 Tests auf dem Mac bestanden, der echte Demucs-Test auf `mps` |
+| Tests | alle 93 Tests der Erstfassung auf dem Mac bestanden, der echte Demucs-Test auf `mps` |
+| YouTube-Link | frei lizenziertes Video (10:35 min) über die App geladen und verarbeitet; yt-dlp und deno liegen im Projektordner, nichts außerhalb |
 | Player | durch den Tunnel mit einem echten Song: Ton laden, Wortfärbung, Einzähler |
 | Programm auf dem Schreibtisch | über LaunchServices gestartet (wie Doppelklick): Server startet und läuft weiter, erneuter Start lässt ihn unangetastet, Programm schließt sich nach `./start.sh stop` |
 
@@ -334,6 +354,9 @@ Ein Pop-Song von 3:53 min (MP3), komplette Pipeline im Hintergrunddienst, Akkube
 | **Gesamt** | **72 s** | |
 
 Nur den Text neu aufbereiten (ohne Stimmtrennung und Whisper): 28 s.
+
+Ein Video von 10:35 min per YouTube-Link: Herunterladen 2 s, Umwandeln 1 s, Gesang trennen
+61 s, Text erkennen 61 s, Text aufbereiten 15 s, zusammen 140 s.
 
 ### Beobachtungen aus dem echten Lauf
 
@@ -360,16 +383,20 @@ Nur den Text neu aufbereiten (ohne Stimmtrennung und Whisper): 28 s.
   Song und eine deutsche Sprachprobe.
 - Verhalten bei zugeklapptem Deckel und über Nacht. Nach einem Neustart des Mac startet
   die App nicht von selbst; `./start.sh --daemon` muss erneut aufgerufen werden.
-- Songs, die deutlich länger sind als vier Minuten (Speicherbedarf von Demucs auf `mps`).
+- Stücke über rund 10 Minuten (Speicherbedarf von Demucs auf `mps`); bis 10:35 min lief es.
+- YouTube-Links mit Altersbeschränkung, Anmeldepflicht oder regionaler Sperre.
 
 ### Auf Windows geprüft (Entwicklung)
 
-- Dieselben 93 Tests, mit Demucs auf der CPU.
+- 123 Tests (die neueren für YouTube-Links und die Zeilenteilung liefen nur hier), mit
+  Demucs auf der CPU.
 - Frontend im Browser: Upload mit Schrittanzeige (mit Attrappen), Player, Editor,
   Neuverarbeitung mit eigenem Text.
 
 ## Bekannte Grenzen
 
+- Bei Aufnahmen ohne Gesang erfindet Whisper mitunter Wörter. Im Test mit einem Film ohne
+  Gesang kamen 43 „erkannte“ Wörter heraus.
 - Die Stimmtrennung ist nie perfekt; Reste des Gesangs können im Instrumental bleiben.
 - Whisper verhört sich bei Gesang häufiger als bei Sprache. Am genauesten wird es mit
   eingefügtem Songtext.

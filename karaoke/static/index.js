@@ -11,12 +11,61 @@ let pollTimer = null;
 
 for (const [code, name] of LANGUAGES) $("language").append(h("option", { value: code }, name));
 
+const urlInput = $("url");
+
+/** Der Knopf ist aktiv, sobald eine Datei gewaehlt oder ein Link eingetragen ist. */
+function updateSubmit() {
+  const hasUrl = urlInput.value.trim() !== "";
+  $("upload-button").disabled = !chosenFile && !hasUrl;
+  $("upload-button").textContent = !chosenFile && hasUrl
+    ? "Herunterladen und verarbeiten"
+    : "Hochladen und verarbeiten";
+}
+
 function chooseFile(file) {
   chosenFile = file || null;
   $("drop-title").textContent = file ? file.name : "Audiodatei hierher ziehen oder klicken";
-  $("upload-button").disabled = !file;
   $("upload-message").textContent = "";
-  if (file && !$("title").value) $("title").placeholder = file.name.replace(/\.[^.]+$/, "");
+  $("title").placeholder = file ? file.name.replace(/\.[^.]+$/, "") : "aus dem Dateinamen";
+  if (file) urlInput.value = ""; // entweder Datei oder Link
+  updateSubmit();
+}
+
+urlInput.addEventListener("input", () => {
+  if (urlInput.value.trim() && chosenFile) {
+    fileInput.value = "";
+    chooseFile(null);
+  }
+  $("title").placeholder = urlInput.value.trim() ? "aus dem Videotitel" : "aus dem Dateinamen";
+  $("upload-message").textContent = "";
+  updateSubmit();
+});
+
+async function submitUrl() {
+  const message = $("upload-message");
+  message.classList.remove("error-text");
+  message.textContent = "Sende Link …";
+  $("upload-button").disabled = true;
+  try {
+    await api("/api/songs/url", {
+      method: "POST",
+      json: {
+        url: urlInput.value.trim(),
+        title: $("title").value,
+        artist: $("artist").value,
+        language: $("language").value,
+        lyrics: $("lyrics").value,
+      },
+    });
+    form.reset();
+    chooseFile(null);
+    message.textContent = "Link angenommen. Download und Verarbeitung laufen im Hintergrund.";
+    refresh();
+  } catch (error) {
+    message.textContent = error.message;
+    message.classList.add("error-text");
+    updateSubmit();
+  }
 }
 
 dropzone.addEventListener("click", () => fileInput.click());
@@ -34,7 +83,10 @@ dropzone.addEventListener("drop", (event) => chooseFile(event.dataTransfer.files
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!chosenFile) return;
+  if (!chosenFile) {
+    if (urlInput.value.trim()) submitUrl();
+    return;
+  }
   const data = new FormData();
   data.append("file", chosenFile);
   data.append("title", $("title").value);
@@ -61,7 +113,6 @@ form.addEventListener("submit", (event) => {
     if (request.status === 201) {
       form.reset();
       chooseFile(null);
-      $("title").placeholder = "aus dem Dateinamen";
       message.textContent = "Hochgeladen. Die Verarbeitung läuft im Hintergrund.";
       refresh();
     } else {
@@ -194,6 +245,11 @@ async function showSystemInfo() {
   try {
     const status = await api("/api/status");
     $("system-info").textContent = status.llm_enabled ? `LLM: ${status.llm_model}` : "LLM abgeschaltet";
+    $("url-row").classList.toggle("hidden", !status.url_download);
+    if (status.url_download) {
+      $("url-hint").textContent = `Geladen wird nur die Tonspur eines einzelnen Videos (höchstens ${status.max_download_minutes} Minuten). `
+        + "Bitte nur Inhalte verwenden, die du laden darfst.";
+    }
     const banner = $("banner");
     if (status.fake_pipeline) {
       banner.textContent = "Testmodus ohne Modelle (KARAOKE_FAKE_PIPELINE=1): Stimmtrennung und Text sind Attrappen.";

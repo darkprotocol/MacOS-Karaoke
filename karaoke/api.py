@@ -21,6 +21,7 @@ from .db import Database
 from .demo import install_demo
 from .jobs import JobWorker, real_deps
 from .lyrics import LyricsValidationError, validate_document
+from .pipeline.download import URL_PLACEHOLDER_TITLE, validate_youtube_url
 from .pipeline.interfaces import PipelineDeps
 from .pipeline.runner import (
     INSTRUMENTAL_FILE,
@@ -43,6 +44,14 @@ class SongPatch(BaseModel):
     artist: str | None = Field(default=None, max_length=200)
     lyrics_offset: float | None = Field(default=None, ge=-10, le=10)
     vocals_volume: float | None = Field(default=None, ge=0, le=1)
+
+
+class UrlRequest(BaseModel):
+    url: str = Field(max_length=500)
+    title: str = Field(default="", max_length=200)
+    artist: str = Field(default="", max_length=200)
+    language: str = "auto"
+    lyrics: str = Field(default="", max_length=50_000)
 
 
 class ReprocessRequest(BaseModel):
@@ -115,6 +124,7 @@ def create_app(
         data = {key: song[key] for key in (
             "id", "title", "artist", "original_filename", "status", "language_requested",
             "language", "duration", "lyrics_offset", "vocals_volume", "is_demo", "created_at",
+            "source_url",
         )}
         data["has_user_lyrics"] = bool((song.get("user_lyrics") or "").strip())
         data["has_lyrics"] = (directory / LYRICS_FILE).is_file()
@@ -140,6 +150,8 @@ def create_app(
             "queued": len(db.queue_positions()),
             "allowed_extensions": list(ALLOWED_EXTENSIONS),
             "max_upload_mb": settings.max_upload_mb,
+            "url_download": deps.downloader is not None,
+            "max_download_minutes": settings.max_download_minutes,
         }
 
     @app.get("/api/songs")
@@ -191,6 +203,27 @@ def create_app(
             shutil.rmtree(directory, ignore_errors=True)
             db.delete_song(song["id"])
             raise
+        worker.enqueue(song["id"])
+        return view(require_song(song["id"]))
+
+    @app.post("/api/songs/url", status_code=201)
+    def add_song_from_url(body: UrlRequest) -> dict[str, Any]:
+        """Legt einen Song aus einem YouTube-Link an; geladen wird im Hintergrund-Job."""
+        if deps.downloader is None:
+            raise HTTPException(501, "Das Herunterladen per Link ist nicht eingerichtet (yt-dlp fehlt).")
+        try:
+            url = validate_youtube_url(body.url)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        song = db.create_song(
+            title=body.title.strip() or URL_PLACEHOLDER_TITLE,
+            artist=body.artist.strip(),
+            original_filename="YouTube",
+            language_requested=parse_language(body.language),
+            user_lyrics=body.lyrics.strip() or None,
+            source_url=url,
+        )
+        song_dir(song["id"]).mkdir(parents=True, exist_ok=True)
         worker.enqueue(song["id"])
         return view(require_song(song["id"]))
 

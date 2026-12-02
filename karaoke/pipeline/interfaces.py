@@ -25,6 +25,14 @@ class SeparationInfo:
 
 
 @dataclass
+class DownloadInfo:
+    path: Path  # heruntergeladene Datei im Song-Ordner
+    title: str = ""
+    artist: str = ""
+    duration: float | None = None
+
+
+@dataclass
 class Transcript:
     language: str | None
     words: list[Word] = field(default_factory=list)
@@ -35,6 +43,12 @@ class Separator(Protocol):
         self, wav_path: Path, vocals_out: Path, instrumental_out: Path, progress: Progress
     ) -> SeparationInfo:
         """Trennt eine 44,1-kHz-Stereo-WAV in Gesang und Instrumental (beides WAV)."""
+        ...
+
+
+class Downloader(Protocol):
+    def download(self, url: str, target_dir: Path, progress: Progress) -> DownloadInfo:
+        """Laedt die Tonspur als target_dir/source.<ext> und liefert Titel und Interpret."""
         ...
 
 
@@ -55,3 +69,5 @@ class PipelineDeps:
     transcriber: Callable[[], Transcriber]
     # Kontextmanager: __enter__ laedt das Modell, __exit__ entlaedt es. None = kein LLM.
     llm: Callable[[], AbstractContextManager[LyricsLLM]] | None
+    # Optional: Download per Link (YouTube). None = Funktion nicht verfuegbar.
+    downloader: Callable[[], Downloader] | None = None

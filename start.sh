@@ -10,6 +10,7 @@
 #   ./start.sh logs       Protokoll der Hintergrund-Instanz mitlesen
 #   ./start.sh setup      nur einrichten (uv, Python, Pakete, Modelle), nicht starten
 #   ./start.sh check      Pruefliste fuer den Mac ausfuehren (GPU, Modelle, Zeiten)
+#   ./start.sh update-ytdlp   yt-dlp aktualisieren (wenn YouTube-Links nicht mehr laden)
 #   ./start.sh test       Tests ausfuehren
 #
 # Nichts ausserhalb dieses Ordners wird veraendert:
@@ -42,6 +43,8 @@ export UV_PYTHON="$(cat "$ROOT/.python-version")"
 export HF_HOME="$ROOT/models/hf-cache"
 export TORCH_HOME="$ROOT/models/torch"
 export XDG_CACHE_HOME="$TOOLS/cache"
+export DENO_DIR="$TOOLS/cache/deno"
+export DENO_NO_UPDATE_CHECK=1
 export HF_HUB_DISABLE_TELEMETRY=1
 export PYTORCH_ENABLE_MPS_FALLBACK=1
 export PYTHONUNBUFFERED=1
@@ -296,6 +299,17 @@ case "$command" in
     exec "$PY" scripts/mac_check.py "$@"
     ;;
 
+  update-ytdlp)
+    # YouTube aendert sich oft; dann hilft meist eine neuere yt-dlp-Version.
+    ensure_uv
+    say_step "Aktualisiere yt-dlp"
+    "$UV" lock --upgrade-package yt-dlp --upgrade-package yt-dlp-ejs
+    "$UV" sync
+    cat pyproject.toml .python-version | sha256_of > "$VENV/.karaoke-sync"
+    "$PY" -c 'import yt_dlp.version as v; print("yt-dlp", v.__version__)'
+    echo "Fertig. Bei laufender App: ./start.sh stop und neu starten."
+    ;;
+
   test)
     ensure_uv
     sync_env
@@ -304,7 +318,7 @@ case "$command" in
     ;;
 
   -h|--help|help)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
     ;;
 
   *)

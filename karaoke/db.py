@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS songs (
     lyrics_offset      REAL NOT NULL DEFAULT 0,
     vocals_volume      REAL NOT NULL DEFAULT 0,
     is_demo            INTEGER NOT NULL DEFAULT 0,
+    source_url         TEXT,
     created_at         REAL NOT NULL,
     updated_at         REAL NOT NULL
 );
@@ -47,12 +48,15 @@ CREATE INDEX IF NOT EXISTS jobs_song ON jobs(song_id);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 """
 
+MIGRATIONS = [("source_url", "TEXT")]
+
 SONG_STATUSES = ("queued", "processing", "done", "error")
 JOB_STATUSES = ("queued", "running", "done", "error")
 
 _SONG_FIELDS = {
     "title", "artist", "original_filename", "source_file", "status", "language_requested",
     "language", "user_lyrics", "duration", "lyrics_offset", "vocals_volume", "is_demo",
+    "source_url",
 }
 _JOB_FIELDS = {"status", "current_step", "steps", "error", "started_at", "finished_at"}
 
@@ -63,6 +67,11 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as con:
             con.executescript(SCHEMA)
+            # Spalten, die nach der ersten Version dazukamen, in bestehenden Datenbanken nachtragen
+            existing = {row["name"] for row in con.execute("PRAGMA table_info(songs)")}
+            for column, definition in MIGRATIONS:
+                if column not in existing:
+                    con.execute(f"ALTER TABLE songs ADD COLUMN {column} {definition}")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:

@@ -24,6 +24,14 @@
           <span class="muted small">mp3, wav, flac oder m4a</span>
           <input id="file" type="file" accept=".mp3,.wav,.flac,.m4a,audio/*" class="hidden">
         </div>
+        <div id="url-row">
+          <label for="url">oder YouTube-Link einfügen</label>
+          <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
+                 placeholder="https://www.youtube.com/watch?v=…">
+          <p id="url-hint" class="muted small" style="margin:6px 0 0">
+            Geladen wird nur die Tonspur eines einzelnen Videos. Bitte nur Inhalte verwenden, die du laden darfst.
+          </p>
+        </div>
         <div class="grid cols-3">
           <div><label for="title">Titel</label><input id="title" type="text" placeholder="aus dem Dateinamen"></div>
           <div><label for="artist">Interpret (optional)</label><input id="artist" type="text"></div>

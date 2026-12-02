@@ -64,6 +64,7 @@ class Settings:
     demucs_model: str
     demucs_device: str  # auto | mps | cuda | cpu
     max_upload_mb: int
+    max_download_minutes: int
     demo_song: bool
     fake_pipeline: bool
 
@@ -107,6 +108,7 @@ def load_settings(env: dict[str, str] | None = None, env_file: Path | None = Non
         demucs_model=get("DEMUCS_MODEL", DEFAULT_DEMUCS_MODEL),
         demucs_device=get("DEMUCS_DEVICE", "auto").lower(),
         max_upload_mb=int(get("MAX_UPLOAD_MB", "500")),
+        max_download_minutes=int(get("MAX_DOWNLOAD_MINUTES", "20")),
         demo_song=_as_bool(get("DEMO_SONG", "1")),
         fake_pipeline=_as_bool(get("KARAOKE_FAKE_PIPELINE", "0")),
     )
@@ -124,6 +126,9 @@ def apply_cache_environment(settings: Settings) -> None:
         "HF_HOME": str(settings.models_dir / "hf-cache"),
         "TORCH_HOME": str(settings.models_dir / "torch"),
         "XDG_CACHE_HOME": str(ROOT / ".tools" / "cache"),
+        # Zwischenspeicher der JavaScript-Laufzeit, die yt-dlp fuer YouTube braucht
+        "DENO_DIR": str(ROOT / ".tools" / "cache" / "deno"),
+        "DENO_NO_UPDATE_CHECK": "1",
         "HF_HUB_DISABLE_TELEMETRY": "1",
         # Windows kann ohne Entwicklermodus keine Symlinks anlegen; die Warnung dazu ist hier belanglos.
         "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",

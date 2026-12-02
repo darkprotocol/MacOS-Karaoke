@@ -16,6 +16,10 @@ dependencies = [
     # Stimmtrennung (laeuft auf mps, cuda oder cpu)
     "torch>=2.1",
     "demucs>=4.1.0",
+    # Tonspur aus einem YouTube-Link laden. yt-dlp braucht dafuer eine JavaScript-Laufzeit;
+    # "deno" liefert sie als Python-Paket mit, also ebenfalls im Projektordner.
+    "yt-dlp[default]>=2026.11.23",
+    "deno>=2.9",
     # Nur auf Apple Silicon verfuegbar; auf Windows/Linux werden sie uebersprungen,
     # damit "uv sync" und die Tests auch dort laufen.
     "mlx>=0.32.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
