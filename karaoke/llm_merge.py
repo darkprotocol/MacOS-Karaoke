@@ -23,7 +23,7 @@ from .lyrics import (
     Word,
     build_lines,
     heuristic_line_breaks,
-    split_long_lines,
+    refine_lines,
 )
 
 CHUNK_TARGET_WORDS = 120
@@ -51,8 +51,8 @@ Do two things:
 Change a word only if you are confident. Keep the language of the lyrics, do not translate. \
 Never add, delete, merge, split or reorder words. A correction replaces the text of exactly \
 one index. Keep punctuation that is attached to the word.
-2. Split the lyrics into singable karaoke lines of about 3 to 9 words. Break at phrase ends, \
-rhymes and pauses.
+2. Split the lyrics into singable karaoke lines of about 3 to 9 words, never more than 10. \
+Break at phrase ends and rhymes. A "(pause)" almost always ends a line.
 
 Answer with one JSON object and nothing else, no explanation and no Markdown:
 {"corrections":[{"i":<index>,"text":"<corrected word>"}],"line_breaks":[<index>,...]}
@@ -221,7 +221,7 @@ def _apply_chunk(
     local_breaks = [b - lo for b in breaks]
     if not local_breaks:
         local_breaks = heuristic_line_breaks(chunk)
-    return split_long_lines(build_lines(chunk, local_breaks)), changed
+    return refine_lines(build_lines(chunk, local_breaks)), changed
 
 
 def fallback_lines(words: list[Word]) -> list[Line]:

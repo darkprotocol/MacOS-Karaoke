@@ -149,8 +149,31 @@ def test_missing_breaks_use_heuristic_but_keep_corrections():
 def test_overlong_lines_are_split():
     words = evenly(" ".join(f"w{i}" for i in range(40)))
     result = correct_and_split(words, MockLLM(reply(line_breaks=[39])), "en")
-    assert max(len(line) for line in result.lines) <= 14
+    assert max(len(line) for line in result.lines) <= 10
     assert times(result.lines) == [(w.start, w.end) for w in words]
+
+
+def test_line_spanning_a_long_pause_is_split_at_the_pause():
+    # das LLM fasst zwei Phrasen zusammen, obwohl dazwischen 1,5 s Pause liegen
+    first = evenly("one two three four", start=1.0)
+    second = evenly("five six seven", start=first[-1].end + 1.5)
+    words = first + second
+    result = correct_and_split(words, MockLLM(reply(line_breaks=[6])), "en")
+    assert [[w.text for w in line] for line in result.lines] == [
+        ["one", "two", "three", "four"], ["five", "six", "seven"],
+    ]
+    assert times(result.lines) == [(w.start, w.end) for w in words]
+
+
+def test_refine_prefers_punctuation_near_the_middle():
+    from karaoke.lyrics import refine_lines
+
+    line = evenly("a b c d e, f g h i j k l")  # 12 Woerter ohne Pausen, Komma nach dem 5. Wort
+    parts = refine_lines([line])
+    assert [len(part) for part in parts] == [5, 7]
+    assert [w for part in parts for w in part] == line
+    short = evenly("only five words right here")
+    assert refine_lines([short]) == [short]
 
 
 def test_long_songs_are_chunked_and_indices_stay_global():

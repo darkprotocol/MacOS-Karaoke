@@ -14,7 +14,9 @@ LYRICS_VERSION = 1
 # Grenzen fuer die Zeilenbildung ohne LLM
 MAX_LINE_WORDS = 8
 MAX_LINE_CHARS = 42
-HARD_MAX_LINE_WORDS = 14
+SOFT_MAX_LINE_WORDS = 10
+# Ab dieser Pause innerhalb einer Zeile wird die Zeile geteilt
+PAUSE_SPLIT_SECONDS = 1.0
 PAUSE_BREAK_SECONDS = 0.7
 SENTENCE_END = (".", "!", "?", "…")
 CLAUSE_END = (",", ";", ":")
@@ -114,14 +116,54 @@ def build_lines(words: list[Word], breaks: Iterable[int]) -> list[Line]:
     return lines
 
 
-def split_long_lines(lines: list[Line], hard_max: int = HARD_MAX_LINE_WORDS) -> list[Line]:
-    """Zerlegt ueberlange Zeilen mit der Heuristik, damit sie auf den Bildschirm passen."""
+def _best_split(line: Line) -> int:
+    """Index, NACH dem eine zu lange Zeile am besten geteilt wird.
+
+    Bevorzugt die laengste Pause, dann ein Satzzeichen, und haelt sich dabei
+    moeglichst nah an der Mitte.
+    """
+    middle = (len(line) - 1) / 2
+    best_index, best_score = 0, float("-inf")
+    for i in range(len(line) - 1):
+        gap = line[i + 1].start - line[i].end
+        text = line[i].text.rstrip("\"'”’)")
+        score = 2.0 * min(gap, 2.0) - 0.15 * abs(i + 0.5 - middle)
+        if text.endswith(SENTENCE_END):
+            score += 1.0
+        elif text.endswith(CLAUSE_END):
+            score += 0.6
+        if score > best_score:
+            best_index, best_score = i, score
+    return best_index
+
+
+def refine_lines(
+    lines: list[Line],
+    max_words: int = SOFT_MAX_LINE_WORDS,
+    pause: float = PAUSE_SPLIT_SECONDS,
+) -> list[Line]:
+    """Sicherheitsnetz nach dem LLM: Zeilen bleiben singbar.
+
+    - Eine deutliche Gesangspause mitten in der Zeile ist eine Zeilengrenze.
+    - Zeilen mit mehr als `max_words` Woertern werden geteilt.
+    Text und Zeitstempel der Woerter bleiben unveraendert.
+    """
     result: list[Line] = []
-    for line in lines:
-        if len(line) <= hard_max:
+    stack = [line for line in reversed(lines) if line]
+    while stack:
+        line = stack.pop()
+        cut = None
+        for i in range(len(line) - 1):
+            if line[i + 1].start - line[i].end >= pause:
+                cut = i
+                break
+        if cut is None and len(line) > max_words:
+            cut = _best_split(line)
+        if cut is None:
             result.append(line)
         else:
-            result.extend(build_lines(line, heuristic_line_breaks(line)))
+            stack.append(line[cut + 1:])
+            stack.append(line[:cut + 1])
     return result
 
 
