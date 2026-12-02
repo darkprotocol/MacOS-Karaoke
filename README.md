@@ -404,6 +404,14 @@ Ein Video von 10:35 min per YouTube-Link: Herunterladen 2 s, Umwandeln 1 s, Gesa
   samplegenaue Synchronität vollständig dekodiert werden (ca. 40 MB pro Minute).
 - Die App hat keine Benutzerverwaltung und keinen Passwortschutz.
 
+## Lizenz
+
+Der Code dieses Projekts steht unter der [MIT-Lizenz](LICENSE).
+
+Die Modelle und Bibliotheken, die `./start.sh` nachlädt, gehören nicht zum Repository und
+haben eigene Lizenzen, unter anderem Demucs (MIT), Whisper (MIT), Qwen (Apache 2.0),
+yt-dlp (Unlicense) und ffmpeg (GPL/LGPL, als Programm aus dem Paket `imageio-ffmpeg`).
+
 ## Alles entfernen
 
 ```bash

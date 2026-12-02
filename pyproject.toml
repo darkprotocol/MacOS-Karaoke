@@ -3,6 +3,8 @@ name = "karaoke"
 version = "0.1.0"
 description = "Lokale Karaoke-Web-App: Gesang entfernen, Text mit Wort-Zeitstempeln erkennen, synchron anzeigen."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "fastapi>=0.115",
