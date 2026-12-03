@@ -85,6 +85,23 @@ Interpret und Sprache angeben. Die Sprache wird sonst automatisch erkannt. Die V
 läuft im Hintergrund, immer nur ein Song gleichzeitig; weitere Uploads warten in der
 Schlange. Jeder Schritt zeigt Status, Fortschritt und Dauer.
 
+**Songtext automatisch suchen.** Ist auf der Startseite „Songtext online suchen (LRCLIB)“
+angekreuzt, fragt die App die freie Datenbank [LRCLIB](https://lrclib.net) nach dem Text.
+Gesucht wird mit Titel, Interpret und Songlänge; Zusätze wie „(Official Video)“ werden
+vorher entfernt, und „Interpret - Titel“ im Titel wird erkannt.
+
+- **Treffer:** Der Text ersetzt die eigene Texterkennung und wird auf die Aufnahme
+  ausgerichtet. Whisper läuft weiterhin, aber nur noch für die Zeiten; Qwen entfällt.
+- **Treffer mit Zeilenzeiten:** Sie dienen als Anker, damit jede Zeile zur richtigen
+  Zeit erscheint, auch wo Whisper nichts erkannt hat.
+- **Kein Treffer** oder ein Text, der nicht zur Aufnahme passt (unter 25 % der Wörter
+  wiedergefunden): Es bleibt bei der eigenen Erkennung mit Whisper und Qwen.
+
+Ob und was gefunden wurde, steht im Schritt „Text aufbereiten“. Die Suche lässt sich pro
+Song abwählen, im Editor unter „Neu verarbeiten“ nachholen und mit `LYRICS_LOOKUP=0` ganz
+abschalten. Übertragen werden nur Titel, Interpret und Songlänge. Songtexte sind
+urheberrechtlich geschützt; sie bleiben in der eigenen Bibliothek unter `data/`.
+
 **Eigenen Songtext einfügen (optional).** Wenn du den richtigen Text beim Hochladen
 einfügst, übernimmt die App dessen Wortlaut und Zeilenumbrüche und richtet ihn nur noch
 zeitlich an der Aufnahme aus. Qwen wird dann nicht gebraucht. Abschnittsmarken wie
@@ -96,8 +113,8 @@ einzelnen YouTube-Video einfügen. Die App lädt dann nur dessen Tonspur (mit `y
 verarbeitet sie wie eine hochgeladene Datei. Playlists, Livestreams und Videos über
 20 Minuten (`MAX_DOWNLOAD_MINUTES`) werden abgelehnt, ebenso Links zu anderen Seiten.
 
-- Das ist die einzige Funktion, die zur Laufzeit einen fremden Dienst anspricht. Alles
-  andere läuft weiter ohne Internet.
+- Neben der Songtext-Suche ist das die einzige Funktion, die zur Laufzeit einen fremden
+  Dienst anspricht. Beide sind abwählbar; alles andere läuft ohne Internet.
 - Bitte nur Inhalte laden, die man laden darf (eigene Videos, freie Lizenzen, mit
   Erlaubnis). Die Nutzungsbedingungen von YouTube und das Urheberrecht gelten unabhängig
   von dieser App.
@@ -162,6 +179,7 @@ Start eventuell, ob eingehende Verbindungen erlaubt sind.
 | `DEMUCS_DEVICE` | `auto` | `auto` (mps, sonst cpu), `mps` oder `cpu` |
 | `MAX_UPLOAD_MB` | `500` | größte erlaubte Datei |
 | `MAX_DOWNLOAD_MINUTES` | `20` | längstes Video, das per YouTube-Link geladen wird |
+| `LYRICS_LOOKUP` | `1` | `0` = Songtexte nie online suchen |
 
 Nach einer Änderung an einem Modellnamen lädt `./start.sh` das neue Modell beim nächsten
 Start.
@@ -180,7 +198,7 @@ kann man das 27B-Modell in `.env` eintragen; es wurde hier **nicht** ausgeführt
 | 1. Umwandeln | ffmpeg (aus dem Paket `imageio-ffmpeg`) | WAV, 44,1 kHz, Stereo |
 | 2. Gesang trennen | Demucs `htdemucs_ft` auf `mps`, sonst CPU | `vocals.m4a`, `instrumental.m4a` |
 | 3. Text erkennen | mlx-whisper, `word_timestamps=True`, nur in den gesungenen Abschnitten | `transcript.json` |
-| 4. Text aufbereiten | Qwen über mlx-lm im selben Prozess, oder Alignment des eigenen Textes | Zeilen |
+| 4. Text aufbereiten | Alignment eines eingefügten oder online gefundenen Textes, sonst Qwen über mlx-lm im selben Prozess | Zeilen |
 | 5. Speichern | | `lyrics.json` |
 
 **Speicher.** Die drei Modelle laufen nacheinander, nie gleichzeitig. Jeder Schritt lädt
@@ -208,11 +226,20 @@ Als Sicherheitsnetz teilt die App danach jede Zeile, die über eine Gesangspause
 mindestens 1,0 s reicht oder mehr als 10 Wörter hat. Auch dabei ändern sich weder Text
 noch Zeiten.
 
-**Eigener Text.** Der eingefügte Text wird mit `difflib.SequenceMatcher` auf die
-Whisper-Wörter abgebildet. Gleiche Wörter übernehmen den Zeitstempel direkt, verhörte
-Stellen teilen sich die Zeitspanne der Fehlerkennung, fehlende Wörter werden zwischen
-den Nachbarn eingepasst. Wo Whisper wenig erkannt hat, ist das Ergebnis nur eine
-Schätzung; dafür gibt es den Editor.
+**Eigener oder gefundener Text.** Der Text wird mit einem Sequenz-Alignment (dynamische
+Programmierung) auf die Whisper-Wörter abgebildet. Es sucht die Zuordnung mit den meisten
+Treffern über den ganzen Song und bevorzugt zusammenhängende Wortfolgen.
+`difflib.SequenceMatcher` reicht dafür nicht: Es verankert zuerst den längsten gleichen
+Block und ordnet bei wiederholten Refrains gern den falschen zu (im Test lag ein Refrain
+dadurch 64 s zu spät). Gleiche Wörter übernehmen den Zeitstempel direkt, verhörte Stellen
+teilen sich die Zeit der Fehlerkennung, fehlende Wörter werden zwischen den Nachbarn
+eingepasst. Wo Whisper wenig erkannt hat, ist das Ergebnis eine Schätzung; dafür gibt es
+den Editor.
+
+Liegen Zeilenzeiten aus LRCLIB vor, wird zuerst der Versatz zwischen diesen Zeiten und
+der Aufnahme bestimmt. Danach gilt: Eine gut erkannte Zeile behält ihre Zeiten aus der
+Aufnahme, eine schlecht oder gar nicht erkannte wird in ihr Zeitfenster gesetzt und folgt
+dort dem hörbaren Gesang. Passen die Zeiten gar nicht zur Aufnahme, bleiben sie unbenutzt.
 
 **Damit die Anzeige nicht hängt.** Bleibt der Text beim Singen stehen, liegt das fast immer
 an den Zeitstempeln und nicht am Player. Dagegen arbeitet die Pipeline an mehreren Stellen:
@@ -258,7 +285,8 @@ Intro haben, wählt die App dafür den Ausschnitt der Gesangsspur mit der meiste
 }
 ```
 
-`source` ist `whisper+llm`, `whisper` (ohne LLM), `user_lyrics` (eigener Text) oder `demo`.
+`source` ist `whisper+llm`, `whisper` (ohne LLM), `user_lyrics` (eigener Text), `lrclib`
+(online gefundener Text) oder `demo`.
 Zeiten sind Sekunden ab Songbeginn. Ein fertiges Beispiel liegt in
 `fixtures/demo_song/lyrics.json`.
 
@@ -281,6 +309,7 @@ karaoke/
     runner.py            Ablauf der fünf Schritte
     ffmpeg.py            ffmpeg-Aufrufe
     download.py          YouTube-Link mit yt-dlp
+    lyrics_lookup.py     Songtext-Suche bei LRCLIB
     separate.py          Demucs
     transcribe.py        mlx-whisper
     llm.py               Qwen über mlx-lm
@@ -331,7 +360,9 @@ Attrappen laufen deshalb auch auf anderen Systemen.
 | Hintergrundbetrieb | `--daemon` läuft unabhängig vom startenden Terminal weiter (Elternprozess 1) und nutzt weiter die GPU |
 | `caffeinate` | läuft genau während der Verarbeitung, danach nicht mehr |
 | Zugriff | mit `HOST=0.0.0.0` von einem anderen Gerät im Heimnetz erreichbar; mit `127.0.0.1` nicht |
-| Tests | alle 146 Tests bestanden, der echte Demucs-Test auf `mps` |
+| Tests | alle 184 Tests bestanden, der echte Demucs-Test auf `mps` |
+| Songtext-Suche | in einer Bibliothek mit sieben Songs fünf Treffer, vier davon mit Zeilenzeiten; 75 bis 97 % der gefundenen Wörter wurden in der Aufnahme wiedergefunden; der Schritt dauert unter 1 s statt rund 30 s mit Qwen |
+| Sequenz-Alignment | gegenüber `difflib` stieg bei einem Song mit wiederholtem Refrain der Anteil wiedergefundener Wörter von 44 auf 75 %, bei einem mit eingefügtem Text von 50 auf 61 % |
 | Zeitstempel | an sieben Songs nachgemessen: kein Wort beginnt mehr in der Stille vor dem Einsatz; bei einem Song mit Aussetzern sank der Gesang ohne zugeordnetes Wort von 43 s auf 4 s, bei einem Song mit eingefügtem Text das längste Wort von 32 s auf 1,7 s |
 | YouTube-Link | frei lizenziertes Video (10:35 min) über die App geladen und verarbeitet; yt-dlp und deno liegen im Projektordner, nichts außerhalb |
 | Player und Editor | in Chromium mit echten Songs und dem Beispielsong: Wortfärbung, Einzähler, Pause, Doppelklick, Lautstärke, Gesang-Regler, Text-Versatz, Bearbeiten und Speichern |

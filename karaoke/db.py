@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS songs (
     vocals_volume      REAL NOT NULL DEFAULT 0,
     is_demo            INTEGER NOT NULL DEFAULT 0,
     source_url         TEXT,
+    lyrics_lookup      INTEGER NOT NULL DEFAULT 0,
     created_at         REAL NOT NULL,
     updated_at         REAL NOT NULL
 );
@@ -48,7 +49,7 @@ CREATE INDEX IF NOT EXISTS jobs_song ON jobs(song_id);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 """
 
-MIGRATIONS = [("source_url", "TEXT")]
+MIGRATIONS = [("source_url", "TEXT"), ("lyrics_lookup", "INTEGER NOT NULL DEFAULT 0")]
 
 SONG_STATUSES = ("queued", "processing", "done", "error")
 JOB_STATUSES = ("queued", "running", "done", "error")
@@ -56,7 +57,7 @@ JOB_STATUSES = ("queued", "running", "done", "error")
 _SONG_FIELDS = {
     "title", "artist", "original_filename", "source_file", "status", "language_requested",
     "language", "user_lyrics", "duration", "lyrics_offset", "vocals_volume", "is_demo",
-    "source_url",
+    "source_url", "lyrics_lookup",
 }
 _JOB_FIELDS = {"status", "current_step", "steps", "error", "started_at", "finished_at"}
 
@@ -156,6 +157,7 @@ class Database:
     def _song(row: sqlite3.Row) -> dict[str, Any]:
         song = dict(row)
         song["is_demo"] = bool(song["is_demo"])
+        song["lyrics_lookup"] = bool(song["lyrics_lookup"])
         return song
 
     # ----------------------------------------------------------------- Jobs

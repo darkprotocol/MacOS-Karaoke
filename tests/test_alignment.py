@@ -136,3 +136,49 @@ def test_errors_for_empty_input():
         align_lyrics([], [Word("a", 0, 1)])
     with pytest.raises(AlignmentError):
         align_lyrics([["hello"]], [])
+
+
+def test_repeated_chorus_is_not_anchored_to_the_wrong_occurrence():
+    """Der Fall, an dem difflib scheitert: Der Refrain kommt zweimal, beim ersten Mal hat
+    Whisper sich zweimal verhoert. difflib verankert dann den Refrain aus dem Text am ZWEITEN
+    gesungenen Refrain, und alles dazwischen findet keinen Platz mehr."""
+    from difflib import SequenceMatcher
+
+    chorus = "we will sing this happy little tune tonight".split()
+    verse = "then a quiet verse comes in between".split()
+    lyric = chorus + verse + chorus
+    heard_words = ("we will zing this happy little moon tonight".split()   # 1. Refrain, zweimal verhoert
+                   + "then a quite verse comes in between".split()          # Strophe, einmal verhoert
+                   + ["yeah"]                                               # Einwurf, der nicht im Text steht
+                   + chorus)                                                # 2. Refrain, korrekt
+    whisper = [Word(text, i * 0.5, i * 0.5 + 0.4) for i, text in enumerate(heard_words)]
+
+    # Gegenprobe: difflib legt den ersten Refrain des Textes auf den zweiten der Aufnahme
+    blocks = SequenceMatcher(a=lyric, b=heard_words, autojunk=False).get_matching_blocks()
+    assert (blocks[0].a, blocks[0].b, blocks[0].size) == (0, len(chorus) + len(verse) + 1, len(chorus))
+
+    result = align_lyrics([chorus, verse, chorus], whisper)
+    first, middle, second = result.lines
+    assert first[0].start == 0.0 and first[-1].end == pytest.approx(3.9)          # am 1. gesungenen Refrain
+    assert middle[0].start == pytest.approx(4.0)
+    assert second[0].start == pytest.approx(8.0) and second[-1].end == pytest.approx(11.9)
+    assert result.matched == len(lyric) - 3                                        # nur die drei verhoerten fehlen
+
+
+def test_alignment_prefers_runs_over_scattered_common_words():
+    lyric = "the cat sat on the mat".split()
+    heard_words = "the the the cat sat on the mat the".split()
+    whisper = [Word(text, i * 1.0, i * 1.0 + 0.5) for i, text in enumerate(heard_words)]
+    result = align_lyrics([lyric], whisper)
+    assert [w.start for w in result.lines[0]] == [2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+
+
+def test_alignment_handles_long_songs_quickly():
+    import time
+
+    text = [f"w{i % 400}" for i in range(2500)]
+    whisper = [Word(token, i * 0.3, i * 0.3 + 0.25) for i, token in enumerate(text) if i % 7]
+    started = time.perf_counter()
+    result = align_lyrics([text[i:i + 8] for i in range(0, len(text), 8)], whisper)
+    assert time.perf_counter() - started < 5.0
+    assert result.matched == len(whisper)

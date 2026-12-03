@@ -144,6 +144,34 @@ def voiced_clips(
     return [(round(a, 2), round(b, 2)) for a, b in clips]
 
 
+def spread_over_voice(
+    weights: list[int], start: float, end: float, voiced: np.ndarray
+) -> list[tuple[float, float]] | None:
+    """Verteilt Woerter ueber den hoerbaren Gesang zwischen `start` und `end`.
+
+    Jedes Wort bekommt den Anteil der gesungenen Zeit, der seiner Laenge entspricht;
+    Pausen im Gesang bleiben frei. Rueckgabe None, wenn dort kaum gesungen wird.
+    """
+    a = max(0, int(start / FRAME_SECONDS))
+    b = min(len(voiced), int(end / FRAME_SECONDS))
+    segment = voiced[a:b]
+    if segment.size == 0 or segment.sum() * FRAME_SECONDS < 0.15 * len(weights):
+        return None
+    cumulative = np.concatenate([[0], np.cumsum(segment)])
+    total_voiced = float(cumulative[-1])
+    total_weight = float(sum(weights))
+    spans: list[tuple[float, float]] = []
+    done = 0.0
+    for weight in weights:
+        low_target = done / total_weight * total_voiced
+        high_target = (done + weight) / total_weight * total_voiced
+        low_index = int(np.searchsorted(cumulative, low_target, side="right")) - 1
+        high_index = int(np.searchsorted(cumulative, high_target, side="left"))
+        spans.append(((a + low_index) * FRAME_SECONDS, (a + max(high_index, low_index + 1)) * FRAME_SECONDS))
+        done += weight
+    return spans
+
+
 def uncovered_singing_seconds(words: list[Word], voiced: np.ndarray, minimum: float = 1.0) -> float:
     """Sekunden Gesang, in denen (mit 0,3 s Toleranz) kein Wort liegt, nur Luecken ab `minimum`."""
     covered = np.zeros(len(voiced), dtype=bool)

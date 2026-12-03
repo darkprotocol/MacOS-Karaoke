@@ -60,6 +60,9 @@
           <label for="re-lyrics">Richtiger Songtext (leer lassen, um den erkannten Text zu verwenden)</label>
           <textarea id="re-lyrics" placeholder="Eine Zeile pro Gesangszeile"></textarea>
         </div>
+        <label id="re-lookup-row" class="small" style="display:flex; gap:8px; align-items:center; margin:0; color:var(--text)">
+          <input id="re-lookup" type="checkbox"> Songtext online suchen (LRCLIB), falls oben kein eigener Text steht
+        </label>
         <div style="display:flex; gap:8px; flex-wrap:wrap">
           <button id="re-text" type="button" title="Nutzt die vorhandene Texterkennung. Dauert mit eigenem Text nur Sekunden.">Text neu aufbereiten</button>
           <button id="re-transcribe" type="button" title="Whisper läuft erneut, z. B. mit anderer Sprache.">Text neu erkennen</button>

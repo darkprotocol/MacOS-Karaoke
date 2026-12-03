@@ -33,6 +33,18 @@ class DownloadInfo:
 
 
 @dataclass
+class FoundLyrics:
+    """Ein online gefundener Songtext."""
+
+    text: str                              # eine Gesangszeile pro Textzeile
+    line_times: list[float] | None = None  # Startzeit je Zeile, falls bekannt
+    track: str = ""
+    artist: str = ""
+    duration: float | None = None
+    source: str = "lrclib"
+
+
+@dataclass
 class Transcript:
     language: str | None
     words: list[Word] = field(default_factory=list)
@@ -50,6 +62,12 @@ class Separator(Protocol):
 class Downloader(Protocol):
     def download(self, url: str, target_dir: Path, progress: Progress) -> DownloadInfo:
         """Laedt die Tonspur als target_dir/source.<ext> und liefert Titel und Interpret."""
+        ...
+
+
+class LyricsFinder(Protocol):
+    def find(self, title: str, artist: str, duration: float | None) -> FoundLyrics | None:
+        """Sucht den Songtext online. None, wenn nichts Passendes gefunden wurde."""
         ...
 
 
@@ -72,3 +90,5 @@ class PipelineDeps:
     llm: Callable[[], AbstractContextManager[LyricsLLM]] | None
     # Optional: Download per Link (YouTube). None = Funktion nicht verfuegbar.
     downloader: Callable[[], Downloader] | None = None
+    # Optional: Songtext online suchen. None = Funktion abgeschaltet.
+    lyrics_finder: Callable[[], LyricsFinder] | None = None

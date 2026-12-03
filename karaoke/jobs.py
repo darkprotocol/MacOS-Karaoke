@@ -62,7 +62,17 @@ def real_deps(settings: Settings) -> PipelineDeps:
         transcriber=lambda: MlxWhisperTranscriber(model_ref(settings.whisper_model)),
         llm=(lambda: MlxQwenLLM(model_ref(settings.llm_model))) if settings.llm_enabled else None,
         downloader=_downloader_factory(settings),
+        lyrics_finder=_lyrics_finder_factory(settings),
     )
+
+
+def _lyrics_finder_factory(settings: Settings):
+    """Songtext-Suche bei LRCLIB, sofern nicht in .env abgeschaltet."""
+    if not settings.lyrics_lookup:
+        return None
+    from .pipeline.lyrics_lookup import LrclibFinder
+
+    return LrclibFinder
 
 
 def _downloader_factory(settings: Settings):

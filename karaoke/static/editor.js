@@ -288,7 +288,10 @@ async function reprocess(mode) {
   try {
     await api(`/api/songs/${songId}/reprocess`, {
       method: "POST",
-      json: { mode, language: $("re-language").value, lyrics: $("re-lyrics").value },
+      json: {
+        mode, language: $("re-language").value, lyrics: $("re-lyrics").value,
+        lookup: $("re-lookup").checked,
+      },
     });
     dirty = false;
     location.href = "/";
@@ -324,7 +327,7 @@ async function main() {
 
     const sources = {
       "whisper+llm": "erkannt und vom LLM aufbereitet", whisper: "erkannt, unkorrigiert",
-      user_lyrics: "eigener Text, ausgerichtet", demo: "Beispielsong", manual: "von Hand", empty: "kein Gesang erkannt",
+      user_lyrics: "eigener Text, ausgerichtet", lrclib: "Songtext von LRCLIB, ausgerichtet", demo: "Beispielsong", manual: "von Hand", empty: "kein Gesang erkannt",
     };
     const info = [`Sprache: ${languageName(documentMeta.language)}`, `Herkunft: ${sources[documentMeta.source] || documentMeta.source}`];
     if (lyrics.edited) info.push("im Editor geändert");
@@ -334,6 +337,7 @@ async function main() {
     for (const [code, name] of LANGUAGES) $("re-language").append(h("option", { value: code }, name));
     $("re-language").value = song.language_requested || "auto";
     $("re-lyrics").value = song.user_lyrics || "";
+    $("re-lookup").checked = Boolean(song.lyrics_lookup);
     if (!song.is_demo) $("reprocess").classList.remove("hidden");
 
     for (const id of ["meta", "hint", "line-actions"]) $(id).classList.remove("hidden");

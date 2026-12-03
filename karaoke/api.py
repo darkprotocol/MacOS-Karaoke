@@ -24,6 +24,7 @@ from .lyrics import LyricsValidationError, validate_document
 from .pipeline.download import URL_PLACEHOLDER_TITLE, validate_youtube_url
 from .pipeline.interfaces import PipelineDeps
 from .pipeline.runner import (
+    FOUND_LYRICS_FILE,
     INSTRUMENTAL_FILE,
     LYRICS_FILE,
     TRANSCRIPT_FILE,
@@ -52,6 +53,7 @@ class UrlRequest(BaseModel):
     artist: str = Field(default="", max_length=200)
     language: str = "auto"
     lyrics: str = Field(default="", max_length=50_000)
+    lookup: bool = True  # Songtext online suchen (LRCLIB)
 
 
 class ClientLog(BaseModel):
@@ -69,6 +71,7 @@ class ReprocessRequest(BaseModel):
     mode: str = Field(default="lyrics", pattern="^(lyrics|transcribe|full)$")
     language: str | None = None  # "auto" oder Sprachcode; None = unveraendert
     lyrics: str | None = Field(default=None, max_length=50_000)  # None = unveraendert, "" = entfernen
+    lookup: bool | None = None  # Songtext online suchen; None = unveraendert
 
 
 def parse_language(value: str | None) -> str | None:
@@ -132,7 +135,7 @@ def create_app(
         data = {key: song[key] for key in (
             "id", "title", "artist", "original_filename", "status", "language_requested",
             "language", "duration", "lyrics_offset", "vocals_volume", "is_demo", "created_at",
-            "source_url",
+            "source_url", "lyrics_lookup",
         )}
         data["has_user_lyrics"] = bool((song.get("user_lyrics") or "").strip())
         data["has_lyrics"] = (directory / LYRICS_FILE).is_file()
@@ -159,6 +162,7 @@ def create_app(
             "allowed_extensions": list(ALLOWED_EXTENSIONS),
             "max_upload_mb": settings.max_upload_mb,
             "url_download": deps.downloader is not None,
+            "lyrics_lookup": deps.lyrics_finder is not None,
             "max_download_minutes": settings.max_download_minutes,
         }
 
@@ -181,6 +185,7 @@ def create_app(
         artist: str = Form(""),
         language: str = Form("auto"),
         lyrics: str = Form(""),
+        lookup: str = Form("1"),
     ) -> dict[str, Any]:
         filename = Path(file.filename or "").name
         extension = Path(filename).suffix.lower()
@@ -198,6 +203,7 @@ def create_app(
             language_requested=requested,
             user_lyrics=lyrics.strip() or None,
             source_file=f"source{extension}",
+            lyrics_lookup=int(lookup.strip().lower() in ("1", "true", "on", "yes")),
         )
         directory = song_dir(song["id"])
         directory.mkdir(parents=True, exist_ok=True)
@@ -237,6 +243,7 @@ def create_app(
             language_requested=parse_language(body.language),
             user_lyrics=body.lyrics.strip() or None,
             source_url=url,
+            lyrics_lookup=int(body.lookup),
         )
         song_dir(song["id"]).mkdir(parents=True, exist_ok=True)
         worker.enqueue(song["id"])
@@ -307,6 +314,10 @@ def create_app(
             fields["language_requested"] = parse_language(body.language)
         if body.lyrics is not None:
             fields["user_lyrics"] = body.lyrics.strip() or None
+        if body.lookup is not None:
+            fields["lyrics_lookup"] = int(body.lookup)
+            if not body.lookup:
+                (song_dir(song_id) / FOUND_LYRICS_FILE).unlink(missing_ok=True)
         db.update_song(song_id, **fields)
         directory = song_dir(song_id)
         if body.mode in ("transcribe", "full"):

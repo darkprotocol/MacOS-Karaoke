@@ -22,12 +22,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from ..alignment import align_lyrics, parse_lyrics_text
+from ..alignment import align_lyrics, align_with_line_times, parse_lyrics_text
 from ..llm_merge import correct_and_split, fallback_lines
 from ..lyrics import Word, lines_to_document
 from ..timing import snap_words_to_voice, voiced_frames_from_wav
 from .ffmpeg import convert_to_wav, encode_m4a, to_mono_16k, wav_duration
-from .interfaces import PipelineDeps, Transcript
+from .download import URL_PLACEHOLDER_TITLE
+from .interfaces import FoundLyrics, PipelineDeps, Transcript
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,9 @@ INSTRUMENTAL_FILE = "instrumental.m4a"
 VOCALS_FILE = "vocals.m4a"
 TRANSCRIPT_FILE = "transcript.json"
 LYRICS_FILE = "lyrics.json"
+FOUND_LYRICS_FILE = "found_lyrics.json"
+# Unter diesem Anteil wiedergefundener Woerter gilt ein online gefundener Text als falsches Lied
+MIN_FOUND_MATCH = 0.25
 
 
 def new_steps(with_download: bool = False) -> list[dict[str, Any]]:
@@ -112,6 +116,7 @@ def run_pipeline(
     transcript_path = song_dir / TRANSCRIPT_FILE
     requested = song.get("language_requested") or None
     duration = song.get("duration")
+    title, artist = song.get("title") or "", song.get("artist") or ""
 
     try:
         # ---- 0: Herunterladen (nur Songs aus einem Link) -------------------
@@ -130,6 +135,11 @@ def run_pipeline(
                 source = info.path
                 if on_metadata is not None:
                     on_metadata({"title": info.title, "artist": info.artist})
+                # Titel und Interpret aus dem Video gelten auch fuer die Songtext-Suche
+                if info.title and title == URL_PLACEHOLDER_TITLE:
+                    title = info.title
+                if info.artist and not artist:
+                    artist = info.artist
                 reporter.finish("download", info.title or source.name)
 
         # ---- 1 + 2: Umwandeln und Gesang trennen ---------------------------
@@ -195,7 +205,15 @@ def run_pipeline(
             words, snapped = snap_words_to_voice(words, voiced)
         user_lyrics = (song.get("user_lyrics") or "").strip()
         lyric_lines = parse_lyrics_text(user_lyrics) if user_lyrics else []
-        if not words:
+        found_doc = None
+        lookup_note = ""
+        if words and not lyric_lines and song.get("lyrics_lookup") and deps.lyrics_finder is not None:
+            found_doc, lookup_note = _lyrics_from_lookup(
+                song_dir, title, artist, duration, words, voiced, language, deps
+            )
+        if found_doc is not None:
+            doc, detail = found_doc, lookup_note
+        elif not words:
             doc = lines_to_document([], language, "empty")
             detail = "Kein Gesang erkannt, der Song hat keinen Text."
         elif lyric_lines:
@@ -219,6 +237,8 @@ def run_pipeline(
                 detail += ". Der Text passt kaum zur Aufnahme, bitte prüfen."
         else:
             doc, detail = _lyrics_from_whisper(words, language, deps, reporter, llm_enabled)
+            if lookup_note:
+                detail = f"{lookup_note}; {detail}"
         if snapped:
             detail += f"; {snapped} Wortzeiten an den Gesang angepasst"
             doc["timing_snapped"] = snapped
@@ -231,6 +251,74 @@ def run_pipeline(
         return PipelineResult(language=language, duration=duration, lyrics=doc)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _find_lyrics(song_dir: Path, title: str, artist: str, duration: float | None, deps: PipelineDeps):
+    """Fragt die Songtext-Suche und merkt sich einen Treffer, damit nicht erneut gefragt wird."""
+    cache = song_dir / FOUND_LYRICS_FILE
+    query = {"title": title, "artist": artist}
+    if cache.is_file():
+        try:
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if data.get("query") == query:
+                return FoundLyrics(**data["found"])
+        except (ValueError, KeyError, TypeError):
+            log.warning("Gemerkter Songtext unlesbar, es wird neu gesucht.")
+    try:
+        found = deps.lyrics_finder().find(title, artist, duration)
+    except Exception:  # die Suche darf die Verarbeitung nie abbrechen
+        log.warning("Songtext-Suche fehlgeschlagen, es geht ohne weiter.", exc_info=True)
+        return None
+    if found is not None:
+        write_json_atomic(cache, {"query": query, "found": found.__dict__})
+    return found
+
+
+def _lyrics_from_lookup(song_dir, title, artist, duration, words, voiced, language, deps):
+    """Online gefundenen Text auf die Aufnahme ausrichten. Rueckgabe: (Dokument oder None, Hinweis)."""
+    found = _find_lyrics(song_dir, title, artist, duration, deps)
+    if found is None:
+        return None, "online kein Songtext gefunden"
+    raw_lines = [line for line in found.text.splitlines()]
+    lyric_lines: list[list[str]] = []
+    times: list[float] = []
+    use_times = found.line_times is not None and len(found.line_times) == len(raw_lines)
+    for index, raw in enumerate(raw_lines):
+        parsed = parse_lyrics_text(raw)
+        if parsed:
+            lyric_lines.append(parsed[0])
+            if use_times:
+                times.append(found.line_times[index])
+    if not lyric_lines:
+        return None, "online gefundener Songtext war leer"
+    if use_times:
+        aligned = align_with_line_times(lyric_lines, times, words, duration, voiced)
+    else:
+        aligned = align_lyrics(lyric_lines, words, duration)
+    label = f"{found.artist} – {found.track}".strip(" –")
+    if aligned.ratio < MIN_FOUND_MATCH:
+        # vermutlich ein anderes Lied oder eine andere Fassung: lieber die eigene Erkennung
+        (song_dir / FOUND_LYRICS_FILE).unlink(missing_ok=True)
+        return None, f"online gefundener Text ({label}) passte nicht zur Aufnahme ({aligned.ratio:.0%})"
+    lines = aligned.lines
+    snapped = 0
+    if voiced is not None:
+        flat, snapped = snap_words_to_voice([w for line in lines for w in line], voiced)
+        lines, cursor = [], 0
+        for line in aligned.lines:
+            lines.append(flat[cursor:cursor + len(line)])
+            cursor += len(line)
+    doc = lines_to_document(lines, language, "lrclib", {
+        "lookup": {
+            "track": found.track, "artist": found.artist, "line_times": aligned.anchored,
+            "offset": aligned.offset, "repaired_lines": aligned.repaired,
+        },
+        "alignment": {"matched": aligned.matched, "total": aligned.total},
+    })
+    detail = f"Songtext von LRCLIB ({label}), {aligned.ratio:.0%} der Wörter direkt gefunden"
+    if aligned.anchored:
+        detail += f", mit Zeilenzeiten ({aligned.repaired} Zeilen danach gesetzt)"
+    return doc, detail
 
 
 def _voiced_frames(work: Path, vocals_m4a: Path):

@@ -55,6 +55,7 @@ async function submitUrl() {
         artist: $("artist").value,
         language: $("language").value,
         lyrics: $("lyrics").value,
+        lookup: $("lookup").checked,
       },
     });
     form.reset();
@@ -93,6 +94,7 @@ form.addEventListener("submit", (event) => {
   data.append("artist", $("artist").value);
   data.append("language", $("language").value);
   data.append("lyrics", $("lyrics").value);
+  data.append("lookup", $("lookup").checked ? "1" : "0");
 
   const bar = $("upload-progress");
   const message = $("upload-message");
@@ -246,6 +248,7 @@ async function showSystemInfo() {
     const status = await api("/api/status");
     $("system-info").textContent = status.llm_enabled ? `LLM: ${status.llm_model}` : "LLM abgeschaltet";
     $("url-row").classList.toggle("hidden", !status.url_download);
+    $("lookup-row").classList.toggle("hidden", !status.lyrics_lookup);
     if (status.url_download) {
       $("url-hint").textContent = `Geladen wird nur die Tonspur eines einzelnen Videos (höchstens ${status.max_download_minutes} Minuten). `
         + "Bitte nur Inhalte verwenden, die du laden darfst.";

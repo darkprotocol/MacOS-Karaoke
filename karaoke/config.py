@@ -65,6 +65,7 @@ class Settings:
     demucs_device: str  # auto | mps | cuda | cpu
     max_upload_mb: int
     max_download_minutes: int
+    lyrics_lookup: bool
     demo_song: bool
     fake_pipeline: bool
 
@@ -109,6 +110,7 @@ def load_settings(env: dict[str, str] | None = None, env_file: Path | None = Non
         demucs_device=get("DEMUCS_DEVICE", "auto").lower(),
         max_upload_mb=int(get("MAX_UPLOAD_MB", "500")),
         max_download_minutes=int(get("MAX_DOWNLOAD_MINUTES", "20")),
+        lyrics_lookup=_as_bool(get("LYRICS_LOOKUP", "1")),
         demo_song=_as_bool(get("DEMO_SONG", "1")),
         fake_pipeline=_as_bool(get("KARAOKE_FAKE_PIPELINE", "0")),
     )

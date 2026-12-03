@@ -1,8 +1,13 @@
 """Bildet einen vom Nutzer eingefuegten Songtext auf die Whisper-Woerter ab.
 
 Der eingefuegte Text ist massgeblich (Wortlaut und Zeilenumbrueche), die
-Zeitstempel kommen von Whisper. Verglichen wird per difflib.SequenceMatcher
-auf normalisierten Woertern:
+Zeitstempel kommen von Whisper. Verglichen wird mit einem Sequenz-Alignment
+(dynamische Programmierung) auf normalisierten Woertern. Es sucht die Zuordnung mit
+den meisten Treffern ueber den ganzen Song und bevorzugt zusammenhaengende Treffer.
+difflib.SequenceMatcher reicht dafuer nicht: Es verankert den laengsten gleichen Block
+zuerst und ordnet bei wiederholten Refrains gern den falschen zu.
+
+Aus der Zuordnung folgt:
 
 - gleiche Woerter           -> Zeitstempel 1:1 uebernehmen
 - ersetzte Bloecke          -> Zeitspanne des Whisper-Blocks auf die Textwoerter verteilen
@@ -14,8 +19,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
-from difflib import SequenceMatcher
+from dataclasses import dataclass, field
+from statistics import median
+
+import numpy as np
 
 from .lyrics import Line, Word
 
@@ -46,6 +53,11 @@ class AlignmentResult:
     lines: list[Line]
     matched: int  # Textwoerter mit exaktem Whisper-Treffer
     total: int  # alle Textwoerter
+    # je Textwort: wurde es exakt in der Aufnahme wiedergefunden?
+    exact: list[bool] = field(default_factory=list)
+    anchored: bool = False   # Zeilenzeiten aus einer Datenbank wurden als Anker genutzt
+    repaired: int = 0        # Zeilen, die anhand der Anker neu gesetzt wurden
+    offset: float = 0.0      # ermittelter Versatz zwischen Datenbank-Zeiten und Aufnahme
 
     @property
     def ratio(self) -> float:
@@ -83,6 +95,69 @@ def parse_lyrics_text(text: str) -> list[list[str]]:
         if tokens:
             lines.append(tokens)
     return lines
+
+
+# Bonus fuer einen Treffer, der direkt an den vorigen anschliesst. Dadurch gewinnen ganze
+# Wortfolgen gegen einzelne Allerweltswoerter ("the", "und"), die irgendwo auch passen.
+RUN_BONUS = 0.5
+
+
+def _matched_pairs(a: list[str], b: list[str]) -> list[tuple[int, int]]:
+    """Beste monotone Zuordnung gleicher Woerter: Liste aus (Index in a, Index in b)."""
+    n, m = len(a), len(b)
+    if n == 0 or m == 0:
+        return []
+    ids: dict[str, int] = {}
+    a_ids = np.array([ids.setdefault(token, len(ids)) for token in a], dtype=np.int32)
+    b_ids = np.array([ids.setdefault(token, len(ids)) for token in b], dtype=np.int32)
+    low = np.float32(-1e9)
+    best = np.zeros((n + 1, m + 1), dtype=np.float32)   # beste Wertung fuer a[:i], b[:j]
+    run = np.full((n + 1, m + 1), low, dtype=np.float32)  # dasselbe, wenn a[i-1] und b[j-1] ein Treffer sind
+    for i in range(1, n + 1):
+        equal = b_ids == a_ids[i - 1]
+        candidate = 1.0 + np.maximum(best[i - 1, :-1], run[i - 1, :-1] + RUN_BONUS)
+        run[i, 1:] = np.where(equal, candidate, low)
+        best[i, 1:] = np.maximum.accumulate(np.maximum(best[i - 1, 1:], run[i, 1:]))
+    pairs: list[tuple[int, int]] = []
+    i, j = n, m
+    in_run = False
+    while i > 0 and j > 0:
+        if in_run or (run[i, j] > low / 2 and run[i, j] == best[i, j]):
+            pairs.append((i - 1, j - 1))
+            # schloss dieser Treffer an einen Treffer direkt davor an?
+            in_run = bool(run[i - 1, j - 1] > low / 2 and run[i, j] == run[i - 1, j - 1] + RUN_BONUS + 1.0)
+            i, j = i - 1, j - 1
+        elif best[i, j] == best[i - 1, j]:
+            i -= 1
+        else:
+            j -= 1
+    pairs.reverse()
+    return pairs
+
+
+def _opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
+    """Zuordnung als Abschnitte wie bei difflib: equal, replace, delete, insert."""
+    codes: list[tuple[str, int, int, int, int]] = []
+    i = j = 0
+
+    def gap(i2: int, j2: int) -> None:
+        if i < i2 and j < j2:
+            codes.append(("replace", i, i2, j, j2))
+        elif i < i2:
+            codes.append(("delete", i, i2, j, j))
+        elif j < j2:
+            codes.append(("insert", i, i, j, j2))
+
+    for pi, pj in _matched_pairs(a, b):
+        gap(pi, pj)
+        if codes and codes[-1][0] == "equal" and codes[-1][2] == pi and codes[-1][4] == pj:
+            tag, i1, _, j1, _ = codes[-1]
+            codes[-1] = (tag, i1, pi + 1, j1, pj + 1)
+        else:
+            codes.append(("equal", pi, pi + 1, pj, pj + 1))
+        i, j = pi + 1, pj + 1
+    gap(len(a), len(b))
+    return codes
 
 
 def _spread(tokens: list[str], start: float, end: float) -> list[tuple[float, float]]:
@@ -208,17 +283,18 @@ def align_lyrics(
 
     a = [normalize(t) for t in tokens]
     b = [normalize(w.text) for w in whisper_words]
-    matcher = SequenceMatcher(a=a, b=b, autojunk=False)
 
     spans: list[tuple[float, float] | None] = [None] * len(tokens)
     matched = 0
+    exact = [False] * len(tokens)
     prev_end = 0.0  # Ende des letzten bereits zeitlich festgelegten Wortes
 
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in _opcodes(a, b):
         if tag == "equal":
             for offset in range(i2 - i1):
                 w = whisper_words[j1 + offset]
                 spans[i1 + offset] = (w.start, w.end)
+                exact[i1 + offset] = True
             matched += i2 - i1
             prev_end = whisper_words[j2 - 1].end
         elif tag == "replace":
@@ -272,4 +348,102 @@ def align_lyrics(
             lines.append(words[cursor:cursor + len(line)])
             cursor += len(line)
     lines = _remove_overlaps(_close_line_gaps(lines, duration))
-    return AlignmentResult(lines=lines, matched=matched, total=len(tokens))
+    return AlignmentResult(lines=lines, matched=matched, total=len(tokens), exact=exact)
+
+
+# Fenster einer Zeile rund um ihre Ankerzeit
+ANCHOR_BEFORE = 0.7
+ANCHOR_AFTER = 0.3
+# So weit vor ihrer Ankerzeit darf eine erkannte Zeile beginnen, ohne als falsch zu gelten
+ANCHOR_START_TOLERANCE = 1.0
+# Ist mindestens die Haelfte einer Zeile exakt wiedergefunden, gilt die Erkennung mehr als
+# der Anker: Zeilen beginnen oft mit einem Auftakt vor der Zeit, die die Datenbank nennt.
+ANCHOR_TRUSTED_TOLERANCE = 3.0
+# Streuen die Abweichungen staerker, passen die Zeilenzeiten nicht zu dieser Aufnahme
+MAX_ANCHOR_SPREAD = 1.0
+
+
+def align_with_line_times(
+    lyric_lines: list[list[str]],
+    line_times: list[float],
+    whisper_words: list[Word],
+    duration: float | None = None,
+    voiced=None,
+) -> AlignmentResult:
+    """Wie align_lyrics, nutzt aber bekannte Startzeiten der Zeilen als Anker.
+
+    Die Wortzeiten kommen weiter aus der Aufnahme. Die Anker sorgen dafuer, dass jede
+    Zeile in ihrem Zeitfenster bleibt, auch dort, wo Whisper nichts oder das Falsche
+    erkannt hat. Vorher wird der Versatz zwischen den Zeiten aus der Datenbank und
+    dieser Aufnahme bestimmt (andere Pressung, laengeres Intro). Passen die Zeiten gar
+    nicht zur Aufnahme, bleibt es beim Ergebnis ohne Anker.
+    """
+    base = align_lyrics(lyric_lines, whisper_words, duration)
+    if len(line_times) != len(base.lines):
+        return base
+
+    differences: list[float] = []
+    cursor = 0
+    for line, anchor in zip(base.lines, line_times):
+        if base.exact[cursor]:
+            differences.append(line[0].start - anchor)
+        cursor += len(line)
+    if len(differences) < max(3, len(base.lines) // 5):
+        return base
+    offset = median(differences)
+    if median(abs(d - offset) for d in differences) > MAX_ANCHOR_SPREAD:
+        return base
+    starts = [anchor + offset for anchor in line_times]
+
+    lines: list[Line] = []
+    repaired = 0
+    cursor = 0
+    for index, line in enumerate(base.lines):
+        low = max(0.0, starts[index] - ANCHOR_BEFORE)
+        if index + 1 < len(starts):
+            high = starts[index + 1] + ANCHOR_AFTER
+        else:
+            high = duration if duration is not None else line[-1].end + 5.0
+        high = max(high, low + 0.5)
+        flags = base.exact[cursor:cursor + len(line)]
+        cursor += len(line)
+        # Massgeblich ist der Zeilenanfang. Das Ende darf in die naechste Zeile hineinreichen:
+        # gehaltene Schlusstoene sind normal und kein Zeichen fuer eine falsche Zuordnung.
+        next_start = starts[index + 1] if index + 1 < len(starts) else high
+        well_matched = sum(flags) * 2 >= len(flags)
+        tolerance = ANCHOR_TRUSTED_TOLERANCE if well_matched else ANCHOR_START_TOLERANCE
+        begins_here = starts[index] - tolerance <= line[0].start <= next_start
+        if begins_here and any(flags):
+            lines.append(line)
+            continue
+        repaired += 1
+        tokens = [word.text for word in line]
+        window = [w for w in whisper_words if low <= w.start < high]
+        local = align_lyrics([tokens], window, duration) if window else None
+        if local is not None and local.matched:
+            candidate = local.lines[0]
+        else:
+            # Nichts Passendes erkannt. Am besten folgt der Text dem hoerbaren Gesang
+            # zwischen dieser und der naechsten Ankerzeit; sonst ab der Ankerzeit verteilen.
+            begin = max(0.0, starts[index])
+            spans = None
+            if voiced is not None:
+                from .timing import spread_over_voice
+
+                weights = [max(len(normalize(token)), 1) for token in tokens]
+                spans = spread_over_voice(weights, begin, max(next_start, begin + 0.5), voiced)
+            if spans is None:
+                end = min(high - ANCHOR_AFTER, begin + len(tokens) * GUESS_SECONDS_PER_WORD)
+                end = max(end, begin + MIN_WORD_SECONDS * len(tokens))
+                spans = _spread(tokens, begin, end)
+            candidate = [Word(token, a, b) for token, (a, b) in zip(tokens, spans)]
+        fixed: Line = []
+        for word in candidate:
+            start = min(max(word.start, low), high - MIN_WORD_SECONDS)
+            end = min(max(word.end, start + MIN_WORD_SECONDS), high)
+            fixed.append(Word(word.text, round(start, 3), round(end, 3)))
+        lines.append(fixed)
+    return AlignmentResult(
+        lines=_remove_overlaps(lines), matched=base.matched, total=base.total, exact=base.exact,
+        anchored=True, repaired=repaired, offset=round(offset, 3),
+    )

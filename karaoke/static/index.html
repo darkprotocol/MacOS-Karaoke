@@ -37,6 +37,15 @@
           <div><label for="artist">Interpret (optional)</label><input id="artist" type="text"></div>
           <div><label for="language">Sprache</label><select id="language"></select></div>
         </div>
+        <label id="lookup-row" style="display:flex; gap:8px; align-items:flex-start; margin:0; color:var(--text)">
+          <input id="lookup" type="checkbox" checked style="margin-top:3px">
+          <span>Songtext online suchen (LRCLIB)
+            <span class="muted small" style="display:block">
+              Sendet Titel, Interpret und Songlänge an lrclib.net. Wird ein passender Text gefunden,
+              ersetzt er die eigene Texterkennung; sonst bleibt alles wie bisher.
+            </span>
+          </span>
+        </label>
         <details>
           <summary class="muted">Richtigen Songtext einfügen (optional)</summary>
           <p class="muted small">
